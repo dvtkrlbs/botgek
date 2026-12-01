@@ -259,6 +259,9 @@ async fn main() {
         .http2_keep_alive_timeout(std::time::Duration::from_secs(10))
         .http2_keep_alive_while_idle(true)
         .tcp_nodelay(true)
+        // hyper'ın varsayılanı 16 KiB: YouTube izleme sayfasının yanıt başlıkları ~17 KiB tutuyor
+        // (2026-12-01) ve istek `PROTOCOL_ERROR` ile düşüyordu.
+        .http2_max_header_list_size(64 * 1024)
         .build();
     // Zaman aşımsız bir yedek istemci, takılan her isteği sonsuza dek bekletirdi.
     let http_client = match http_client {
