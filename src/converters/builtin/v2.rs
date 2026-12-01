@@ -428,7 +428,10 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
 
     // Başlık, gövde ve (gizliyken) alıntı metni tek metin bileşeninde, tek spoiler içinde durur.
     let mut body: Vec<String> = Vec::new();
-    if matches!(card.post.platform, Platform::Reddit | Platform::YouTube)
+    // YouTube'un yedek önizlemesi başlığı bağlantı satırında zaten gösterir.
+    let titled = card.post.platform == Platform::Reddit
+        || (card.post.platform == Platform::YouTube && card.post.link_preview.is_none());
+    if titled
         && let Some(title) = card
             .post
             .title
@@ -1976,6 +1979,47 @@ mod tests {
             lines[1],
             "### Kulaklık \\*\\*önerisi\\*\\* \\[link\\]\nGövde metni"
         );
+    }
+
+    #[test]
+    fn youtube_video_title_is_drawn_once() {
+        let mut post = BuiltinPost::new(
+            Platform::YouTube,
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            Author::new("Kanal", "kanal"),
+        );
+        post.title = Some("Video *başlığı*".to_string());
+        let options = options();
+        let emojis = emojis();
+        let lines = texts(&build_payload(&card(
+            &post,
+            &options,
+            &ResolvedMedia::default(),
+            &emojis,
+        )));
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.contains("Video \\*başlığı\\*"))
+                .count(),
+            1
+        );
+
+        // Yedek önizleme başlığı bağlantı satırında taşır: `###` satırı eklenmez.
+        post.link_preview = Some(LinkPreview {
+            url: post.url.clone(),
+            title: post.title.clone(),
+            description: None,
+            image: None,
+            site_name: Some("YouTube".to_string()),
+        });
+        let lines = texts(&build_payload(&card(
+            &post,
+            &options,
+            &ResolvedMedia::default(),
+            &emojis,
+        )));
+        assert!(!lines.iter().any(|l| l.starts_with("### ")), "{lines:?}");
     }
 
     #[test]

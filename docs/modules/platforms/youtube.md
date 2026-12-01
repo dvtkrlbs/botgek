@@ -32,7 +32,7 @@ videoları `https://www.youtube.com/watch?v={id}` biçimine indirir.
   kanal avatarı ve beğeni okunur (`video_from_html`). Oynatılamayan, canlı (süre 0) ya da 300 sn'yi aşan
   videolar hata döner.
 - `COBALT_URL`'e `{url, videoQuality}` gönderilir, dönen adres `zipline::upload_stream` ile belleğe alınmadan
-  Zipline'a aktarılır (`host_video`). 1080p reddedilirse (Zipline dosya sınırı) 720p denenir. Kartın videosu
+  Zipline'a aktarılır (`host_video`). Zipline'ın dosya sınırını aşan video hata döner. Kartın videosu
   Zipline adresidir; render onu indirmeden oynatır, botun video boyutu ayarları devreye girmez.
 - Hata dönünce dönüştürme atlanır: orijinal mesaj kalır, Discord kendi YouTube oynatıcısını gösterir.
 

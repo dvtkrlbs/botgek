@@ -23,7 +23,8 @@ const STABLE_TTL: Duration = Duration::from_secs(3600);
 fn ttl_for(post: &BuiltinPost) -> Duration {
     use crate::converters::parser::Platform;
     match post.platform {
-        Platform::Letterboxd | Platform::Spotify => STABLE_TTL,
+        // YouTube: her yeniden çekim videoyu Zipline'a tekrar yükler.
+        Platform::Letterboxd | Platform::Spotify | Platform::YouTube => STABLE_TTL,
         _ => TTL,
     }
 }

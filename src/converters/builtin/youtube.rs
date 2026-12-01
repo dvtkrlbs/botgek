@@ -28,8 +28,6 @@ const MAX_IMAGES: usize = 10;
 const MAX_IMAGE_WIDTH: u64 = 2048;
 /// Bu süreyi (saniye) aşan videolar dönüştürülmez.
 const MAX_VIDEO_SECS: u64 = 300;
-/// Denenecek kaliteler: 1080p Zipline'ın dosya sınırını aşarsa 720p.
-const QUALITIES: [&str; 2] = ["1080", "720"];
 /// cobalt'ın indirme adresini vermesi (YouTube'dan akış bilgisini çeker).
 const COBALT_TIMEOUT: Duration = Duration::from_secs(20);
 /// cobalt → Zipline aktarımı. Ölçülen: 1080p 3,5 dk (93 MB) yerel ağda ~7 sn.
@@ -91,28 +89,18 @@ async fn fetch_video(
     }
     let html = super::get_text(client, &format!("{YOUTUBE}/watch?v={id}&hl=en&gl=US")).await?;
     let (mut post, duration) = video_from_html(id, &html)?;
-    let mut last_error = String::new();
-    for quality in QUALITIES {
-        match host_video(client, cobalt, id, quality).await {
-            Ok(url) => {
-                post.media.push(Media {
-                    alt: None,
-                    kind: MediaKind::Video,
-                    url,
-                    poster: Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")),
-                    width: None,
-                    height: None,
-                    duration: Some(duration),
-                });
-                return Ok(post);
-            }
-            Err(err) => {
-                debug!("YouTube {id} {quality}p barındırılamadı: {err}");
-                last_error = err;
-            }
-        }
-    }
-    Err(last_error)
+    // Zipline'ın dosya sınırını (200 MB) aşan nadir videoda hata döner; Discord'un oynatıcısı kalır.
+    let url = host_video(client, cobalt, id).await?;
+    post.media.push(Media {
+        alt: None,
+        kind: MediaKind::Video,
+        url,
+        poster: Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")),
+        width: None,
+        height: None,
+        duration: Some(duration),
+    });
+    Ok(post)
 }
 
 /// cobalt'tan videonun indirme adresini alır ve dosyayı Zipline'a aktarır.
@@ -120,12 +108,11 @@ async fn host_video(
     client: &reqwest::Client,
     cobalt: &url::Url,
     id: &str,
-    quality: &str,
 ) -> Result<String, String> {
     let reply: Value = client
         .post(cobalt.clone())
         .header("accept", "application/json")
-        .json(&json!({ "url": format!("{YOUTUBE}/watch?v={id}"), "videoQuality": quality }))
+        .json(&json!({ "url": format!("{YOUTUBE}/watch?v={id}"), "videoQuality": "1080" }))
         .timeout(COBALT_TIMEOUT)
         .send()
         .await
