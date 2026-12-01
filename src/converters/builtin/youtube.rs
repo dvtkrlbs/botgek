@@ -33,6 +33,9 @@ const MAX_VIDEO_SECS: u64 = 300;
 const COBALT_TIMEOUT: Duration = Duration::from_secs(120);
 /// cobalt → Zipline aktarımı. Ölçülen: 1080p 3,5 dk (93 MB) yerel ağda ~7 sn.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
+/// Zipline'daki video bu süre yeniden kullanılır; dosya 30 günde silinir
+/// ([`super::zipline::RETENTION`]), son gün eski kartlar bozulmasın diye bir gün pay bırakılır.
+const REUSE_SECS: i64 = 29 * 86_400;
 
 /// Topluluk gönderisini ya da kısa videoyu çeker ve karta dönüştürür.
 pub async fn fetch(
@@ -90,8 +93,24 @@ async fn fetch_video(
     }
     let html = super::get_text(client, &format!("{YOUTUBE}/watch?v={id}&hl=en&gl=US")).await?;
     let (mut post, duration) = video_from_html(id, &html)?;
-    // Zipline'ın dosya sınırını (200 MB) aşan nadir videoda hata döner; Discord'un oynatıcısı kalır.
-    let url = host_video(client, cobalt, id).await?;
+    let source = format!("youtube:{id}");
+    let now = crate::utils::unix_secs() as i64;
+    let key = source.clone();
+    let reused =
+        crate::store::blocking(move || crate::store::hosted_video(&key, now - REUSE_SECS)).await;
+    let url = match reused {
+        Some(url) => url,
+        None => {
+            // Zipline'ın dosya sınırını (200 MB) aşan nadir videoda hata döner; Discord'un oynatıcısı kalır.
+            let url = host_video(client, cobalt, id).await?;
+            let stored = url.clone();
+            crate::store::blocking(move || {
+                crate::store::remember_hosted_video(&source, &stored, now, now - REUSE_SECS)
+            })
+            .await;
+            url
+        }
+    };
     post.media.push(Media {
         alt: None,
         kind: MediaKind::Video,

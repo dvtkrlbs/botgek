@@ -862,10 +862,12 @@ pub enum DbOp {
     Healthy = 7,
     /// Letterboxd takip tablosu (ekleme, silme, okuma, son kayıt).
     Follow = 8,
+    /// Barındırılan video tablosu (kaynak → Zipline adresi).
+    Video = 9,
 }
 
 impl DbOp {
-    pub const ALL: [DbOp; 9] = [
+    pub const ALL: [DbOp; 10] = [
         DbOp::Remember,
         DbOp::Forget,
         DbOp::Author,
@@ -875,6 +877,7 @@ impl DbOp {
         DbOp::Query,
         DbOp::Healthy,
         DbOp::Follow,
+        DbOp::Video,
     ];
 
     pub fn name(self) -> &'static str {
@@ -888,6 +891,7 @@ impl DbOp {
             DbOp::Query => "query",
             DbOp::Healthy => "healthy",
             DbOp::Follow => "follow",
+            DbOp::Video => "video",
         }
     }
 }

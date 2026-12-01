@@ -11,14 +11,18 @@ Apps → Sil ile silme izni ve kartlara verilen yanıtlarda AI sohbetinin tetikl
 
 ## Nasıl çalışır
 
-İki tablo vardır:
+Üç tablo vardır:
 
 ```sql
 cards (message_id INTEGER PRIMARY KEY, channel_id INTEGER, author_id INTEGER, created_at INTEGER,
        source_id INTEGER, source_url TEXT)   -- kaynak sütunları eski dosyalara açılışta eklenir
 letterboxd_follows (channel_id INTEGER, username TEXT, guild_id INTEGER, last_entry INTEGER,
                     PRIMARY KEY (channel_id, username))
+hosted_videos (source TEXT PRIMARY KEY, url TEXT, created_at INTEGER)
 ```
+
+- `hosted_videos`: botun Zipline'a yüklediği video (`youtube:{id}` → adres). Aynı video 29 gün yeniden
+  indirilmez. Her yazımda süresi geçmiş kayıtlar silinir.
 
 - `letterboxd_follows`: kanalın takip ettiği Letterboxd hesabı ve kanala gönderilen son günlük kaydının
   kimliği. `set_letterboxd_last_entry` kimliği yalnızca ileri götürür. Budanmaz.

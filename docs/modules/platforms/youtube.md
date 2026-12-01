@@ -33,6 +33,8 @@ videoları `https://www.youtube.com/watch?v={id}` biçimine indirir.
   videolar hata döner.
 - `COBALT_URL`'e `{url, videoQuality}` gönderilir, dönen adres `zipline::upload_stream` ile belleğe alınmadan
   Zipline'a aktarılır (`host_video`). Boş yanıt yüklenmez (cobalt akışı alamayınca 200 ile boş gövde verir).
+- Aynı video 29 gün yeniden indirilmez: `hosted_videos` tablosu (`youtube:{id}` → Zipline adresi) önce
+  okunur. Zipline dosyayı 30 günde siler; bir gün pay bırakılır. Sayfa yine okunur (başlık, süre, sayılar).
 - Servis: `deploy/ytdlp` (yt-dlp + ffmpeg + deno, aynı anda tek indirme, dosyayı bir kez verip siler).
   Upstream cobalt (11.7, Nisan 2026) yeni yüklenen videolarda iOS istemcisinden boş dosya, oturumla
   `WEB_EMBEDDED` istemcisinden `video.unavailable` döndürdü; bu yüzden yt-dlp'ye geçildi. YouTube
