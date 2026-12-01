@@ -1956,7 +1956,6 @@ pub fn who_watched_card(
     if let Some(year) = &film.year {
         header.push_str(&format!(" ({year})"));
     }
-    header.push_str(&format!("\n### {}/{total} kişi izledi", watched.len()));
     let ratings: Vec<f64> = watched.iter().filter_map(|(_, v)| v.rating).collect();
     if !ratings.is_empty() {
         let average = ratings.iter().sum::<f64>() / ratings.len() as f64;
@@ -1985,20 +1984,22 @@ pub fn who_watched_card(
             line.push_str(&EMOJI_LIKE.tag());
         }
         if used + line.chars().count() + 40 > WHO_WATCHED_TEXT_LIMIT {
-            list.push_str(&format!("-# … ve {} kişi daha", watched.len() - index));
+            list.push_str(&format!("-# … ve {} kişi daha\n", watched.len() - index));
             break;
         }
         used += line.chars().count() + 1;
         list.push_str(&line);
         list.push('\n');
     }
-    if watched.is_empty() {
-        list.push_str("Sunucuda bu filmi izleyen yok.");
-    }
+    // Altbilgi: kaç kişinin izlediği (ve okunamayanlar) listenin altında soluk satırda.
+    let mut footer = match watched.len() {
+        0 => format!("Takip edilen {total} hesaptan kimse izlemedi"),
+        count => format!("Takip edilen {total} hesaptan {count} kişi izledi"),
+    };
     if failed > 0 {
-        list.truncate(list.trim_end().len());
-        list.push_str(&format!("\n-# {failed} hesap şu an okunamadı."));
+        footer.push_str(&format!(" · {failed} hesap şu an okunamadı"));
     }
+    list.push_str(&format!("-# {footer}"));
 
     let alt = format!("{} posteri", film.title);
     json!({
@@ -2634,7 +2635,6 @@ mod tests {
             header,
             format!(
                 "## [The Batman](https://letterboxd.com/film/the-batman/) (2022)\n\
-                 ### 3/5 kişi izledi\n\
                  {} **3.8**/5 sunucu ortalaması · 2 puan",
                 star.repeat(4)
             )
@@ -2646,7 +2646,7 @@ mod tests {
                 "1. [bob](https://letterboxd.com/bob/film/the-batman/) {}{} {}\n\
                  2. [ana_b](https://letterboxd.com/ana_b/film/the-batman/) {}\n\
                  3. [cem](https://letterboxd.com/cem/film/the-batman/)\n\
-                 -# 1 hesap şu an okunamadı.",
+                 -# Takip edilen 5 hesaptan 3 kişi izledi · 1 hesap şu an okunamadı",
                 star.repeat(4),
                 EMOJI_HALF.tag(),
                 EMOJI_LIKE.tag(),
@@ -2686,12 +2686,15 @@ mod tests {
         let list = card["components"][0]["components"][2]["content"]
             .as_str()
             .unwrap();
-        assert!(list.ends_with("kişi daha"), "{list}");
+        assert!(
+            list.contains("kişi daha\n-# Takip edilen 50 hesaptan 50 kişi izledi"),
+            "{list}"
+        );
 
         let empty = who_watched_card(&batman(), Vec::new(), 3, 0);
         assert_eq!(
             empty["components"][0]["components"][2]["content"],
-            "Sunucuda bu filmi izleyen yok."
+            "-# Takip edilen 3 hesaptan kimse izlemedi"
         );
     }
 

@@ -77,10 +77,11 @@ yaklaşık 20-30 sn).
   hesaplar okunamadı sayılır. Ortak IP engellenirse önizleme ve takip akışı da durur.
 - İzleme: `/{kullanıcı}/film/{slug}/` 404 ise izlemedi; açılırsa `parse_review` puanı ve kalbi verir
   (`viewing`). Kayıtsız izlemede ikisi boş kalır. Okunamayan hesaplar sayılıp ayrıca belirtilir.
-- Yanıt Components V2 kartıdır (`who_watched_card`, yeşil vurgu): başlık + yıl, `### N/M kişi izledi` ve
+- Yanıt Components V2 kartıdır (`who_watched_card`, yeşil vurgu): başlık + yıl ve
   yıldızlı sunucu ortalaması posterle yan yana; ayraçtan sonra kayda bağlı kullanıcı adları, kart yıldızları
   ve kalp. Ertelenen yanıt V2 kartla düzenlenir. Metin toplamı 3800 karakteri aşacaksa liste
-  "… ve N kişi daha" ile kesilir (V2 sınırı 4000). Hata ve "bulunamadı" yanıtları düz metindir.
+  "… ve N kişi daha" ile kesilir (V2 sınırı 4000). Altbilgi (`-#`): "Takip edilen M hesaptan N kişi izledi",
+  okunamayan hesaplar aynı satırda. Hata ve "bulunamadı" yanıtları düz metindir.
 
 ## Değişmezler
 
