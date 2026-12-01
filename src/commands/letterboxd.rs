@@ -7,24 +7,22 @@
 //! Varsayılan olarak Sunucuyu Yönet yetkisi ister; sunucu yöneticisi Discord'un entegrasyon
 //! ayarından bunu değiştirebilir.
 
+use serde_json::json;
 use serenity::all::{
     ChannelId, CommandDataOptionValue, CommandInteraction, CommandOptionType, CommandType, Context,
-    CreateAllowedMentions, CreateCommand, CreateCommandOption, EditInteractionResponse, GuildId,
-    InstallationContext, InteractionContext, Permissions,
+    CreateCommand, CreateCommandOption, EditInteractionResponse, GuildId, InstallationContext,
+    InteractionContext, Permissions,
 };
 use tracing::{debug, error, warn};
 
 use super::{bot_is_in_channel, reply_ephemeral};
-use crate::converters::builtin::letterboxd::{self, DiaryError, FilmRef, Viewing};
-use crate::converters::builtin::render::escape_markdown;
+use crate::converters::builtin::letterboxd::{self, DiaryError};
 use crate::converters::parser::letterboxd_profile_user;
 use crate::store::{self, FollowOutcome};
 
 pub const LETTERBOXD_COMMAND: &str = "letterboxd";
 pub const WHO_WATCHED_COMMAND: &str = "kimizledi";
 const FILM_OPTION: &str = "film";
-/// Discord mesaj sınırının (2000) altında kalır; taşan satırlar "ve N kişi daha" olur.
-const WHO_WATCHED_LIMIT: usize = 1_900;
 /// Bot genelinde aynı anda tek sorgu: herkese açık komut Letterboxd'a istek patlaması
 /// yaratıp ortak IP'yi (önizleme ve takip akışı dâhil) engelletmesin.
 static WHO_WATCHED_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -195,9 +193,13 @@ async fn who_watched(
         return;
     }
     let users = store::blocking(move || store::letterboxd_guild_users(guild_id)).await;
-    let content = if users.is_empty() {
-        "Bu sunucu henüz bir Letterboxd hesabı takip etmiyor. Önce `/letterboxd takip` ile ekle."
-            .to_string()
+    let notice =
+        |content: String| json!({ "content": content, "allowed_mentions": { "parse": [] } });
+    let body = if users.is_empty() {
+        notice(
+            "Bu sunucu henüz bir Letterboxd hesabı takip etmiyor. Önce `/letterboxd takip` ile ekle."
+                .to_string(),
+        )
     } else {
         match letterboxd::find_film(http_client, &query).await {
             Ok(Some(film)) => {
@@ -223,75 +225,26 @@ async fn who_watched(
                         }
                     }
                 }
-                who_watched_text(&film, watched, users.len(), failed)
+                letterboxd::who_watched_card(&film, watched, users.len(), failed)
             }
-            Ok(None) => format!(
+            Ok(None) => notice(format!(
                 "`{}` için Letterboxd'da film bulunamadı.",
                 query.replace('`', "")
-            ),
+            )),
             Err(err) => {
                 debug!("Letterboxd filmi aranamadı ({query}): {err}");
-                "Letterboxd şu an yanıt vermiyor, biraz sonra yeniden dene.".to_string()
+                notice("Letterboxd şu an yanıt vermiyor, biraz sonra yeniden dene.".to_string())
             }
         }
     };
-    let response = EditInteractionResponse::new()
-        .content(content)
-        .allowed_mentions(CreateAllowedMentions::new());
-    if let Err(err) = command.edit_response(&ctx.http, response).await {
+    // Ertelenen yanıt V2 kartla düzenlenebilir (`/dönüştür`'ün özel kanal yolu da böyle yapar).
+    if let Err(err) = ctx
+        .http
+        .edit_original_interaction_response(&command.token, &body, Vec::new())
+        .await
+    {
         error!(interaction = %command.id, "Etkileşim yanıtı güncellenemedi: {err:?}");
     }
-}
-
-/// Puanlılar yüksekten düşüğe, sonra puansızlar; eşitlikte ada göre.
-fn who_watched_text(
-    film: &FilmRef,
-    mut watched: Vec<(String, Viewing)>,
-    total: usize,
-    failed: usize,
-) -> String {
-    watched.sort_by(|(a_name, a), (b_name, b)| {
-        b.rating
-            .unwrap_or(0.0)
-            .total_cmp(&a.rating.unwrap_or(0.0))
-            .then_with(|| a_name.cmp(b_name))
-    });
-    let ratings: Vec<f64> = watched.iter().filter_map(|(_, v)| v.rating).collect();
-    let mut out = format!(
-        "### [{}](<{}>)\n**{}**/{total} kişi izledi",
-        escape_markdown(&film.title),
-        film.url,
-        watched.len()
-    );
-    if !ratings.is_empty() {
-        let average = ratings.iter().sum::<f64>() / ratings.len() as f64;
-        out.push_str(&format!(
-            " · ortalama **{average:.1}**/5 ({} puan)",
-            ratings.len()
-        ));
-    }
-    if failed > 0 {
-        out.push_str(&format!("\n-# {failed} hesap şu an okunamadı."));
-    }
-    for (index, (user, viewing)) in watched.iter().enumerate() {
-        // Kullanıcı adı yalnızca harf, rakam ve `_` içerir; kod biçimi `_`'yi italiğe çevirmez.
-        let mut line = format!("\n{}. `{user}`", index + 1);
-        if let Some(rating) = viewing.rating {
-            line.push(' ');
-            // Düz yıldızlar: özel emoji etiketleri uzun listede mesaj sınırını aşar.
-            line.push_str(&letterboxd::star_glyphs(rating, "★", "½"));
-        }
-        if viewing.liked {
-            line.push_str(" ♥");
-        }
-        let rest = watched.len() - index;
-        if out.len() + line.len() + 32 > WHO_WATCHED_LIMIT {
-            out.push_str(&format!("\n… ve {rest} kişi daha"));
-            break;
-        }
-        out.push_str(&line);
-    }
-    out
 }
 
 async fn follow(
@@ -417,57 +370,5 @@ mod tests {
         assert_eq!(who["name"], WHO_WATCHED_COMMAND);
         assert!(who["default_member_permissions"].is_null());
         assert_eq!(who["contexts"], serde_json::json!([0]));
-    }
-
-    #[test]
-    fn who_watched_lists_rated_first_with_average() {
-        let film = FilmRef {
-            slug: "parasite-2019".into(),
-            title: "Parasite (2019)".into(),
-            url: "https://letterboxd.com/film/parasite-2019/".into(),
-        };
-        let seen = |rating, liked| Viewing { rating, liked };
-        let text = who_watched_text(
-            &film,
-            vec![
-                ("cem".into(), seen(None, false)),
-                ("ana_b".into(), seen(Some(3.0), false)),
-                ("bob".into(), seen(Some(4.5), true)),
-            ],
-            5,
-            1,
-        );
-        assert_eq!(
-            text,
-            "### [Parasite (2019)](<https://letterboxd.com/film/parasite-2019/>)\n\
-             **3**/5 kişi izledi · ortalama **3.8**/5 (2 puan)\n\
-             -# 1 hesap şu an okunamadı.\n\
-             1. `bob` ★★★★½ ♥\n\
-             2. `ana_b` ★★★\n\
-             3. `cem`"
-        );
-    }
-
-    #[test]
-    fn who_watched_truncates_long_lists() {
-        let film = FilmRef {
-            slug: "x".into(),
-            title: "X".into(),
-            url: "https://letterboxd.com/film/x/".into(),
-        };
-        let watched = (0..200)
-            .map(|i| {
-                (
-                    format!("kullanici_adi_{i:03}"),
-                    Viewing {
-                        rating: Some(5.0),
-                        liked: true,
-                    },
-                )
-            })
-            .collect();
-        let text = who_watched_text(&film, watched, 200, 0);
-        assert!(text.len() <= 2_000);
-        assert!(text.ends_with("kişi daha"));
     }
 }

@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use tracing::debug;
 
 use super::render::{escape_markdown, format_count};
+use super::v2::COMPONENTS_V2_FLAG;
 use super::{Author, BuiltinPost, CustomCard, REQUEST_TIMEOUT, USER_AGENT, unescape_html};
 use crate::converters::parser::{ParsedPost, Platform, letterboxd_profile_user, parse_message};
 use crate::utils::truncate_chars;
@@ -148,6 +149,7 @@ const TYPE_SECTION: u64 = 9;
 const TYPE_TEXT_DISPLAY: u64 = 10;
 const TYPE_THUMBNAIL: u64 = 11;
 const TYPE_SEPARATOR: u64 = 14;
+const TYPE_CONTAINER: u64 = 17;
 const STYLE_LINK: u64 = 5;
 
 static TARGET_REGEX: LazyLock<Regex> = LazyLock::new(|| {
@@ -280,8 +282,7 @@ static OG_TITLE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
         .expect("geçerli og:title regex")
 });
 static SEARCH_RESULT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"data-item-name="([^"]+)"\s+data-item-slug="([a-z0-9-]+)""#)
-        .expect("geçerli arama sonucu regex")
+    Regex::new(r#"data-item-slug="([a-z0-9-]+)""#).expect("geçerli arama sonucu regex")
 });
 
 /// Kart hedefi: film, kullanıcı incelemesi (yeniden izlemede kayıt numarasıyla), profil.
@@ -1075,15 +1076,10 @@ fn profile_recent(html: &str) -> Vec<ProfileActivity> {
 /// Puanı Letterboxd'un yeşil yıldızlarıyla yazar: en yakın yarım yıldıza yuvarlanır
 /// (`★★★★½` → dört yıldız ve `½` emojisi).
 fn stars(rating: f64) -> String {
-    star_glyphs(rating, &EMOJI_STAR.tag(), &EMOJI_HALF.tag())
-}
-
-/// Puanı en yakın yarım yıldıza yuvarlayıp verilen tam ve yarım yıldız simgeleriyle yazar.
-pub(crate) fn star_glyphs(rating: f64, full: &str, half: &str) -> String {
     let halves = (rating * 2.0).round().clamp(1.0, 10.0) as usize;
-    let mut out = full.repeat(halves / 2);
+    let mut out = EMOJI_STAR.tag().repeat(halves / 2);
     if halves % 2 == 1 {
-        out.push_str(half);
+        out.push_str(&EMOJI_HALF.tag());
     }
     out
 }
@@ -1795,12 +1791,14 @@ pub async fn diary(client: &reqwest::Client, user: &str) -> Result<Vec<DiaryEntr
     }
 }
 
-/// Sunucu sorgusunun filmi: slug ve görünen ad (`Parasite (2019)`).
+/// Sunucu sorgusunun filmi (`/kimizledi` kartının başlığı ve posteri).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilmRef {
     pub slug: String,
     pub title: String,
+    pub year: Option<String>,
     pub url: String,
+    pub poster: Option<String>,
 }
 
 /// Film bağlantısı (`letterboxd.com/film/…`, kayıt bağlantısı, `boxd.it`) ya da film adı → film.
@@ -1810,7 +1808,7 @@ pub async fn find_film(client: &reqwest::Client, query: &str) -> Result<Option<F
     let slug = match film_link(query) {
         // Film olmayan bağlantı (liste, başka site) aranmaz: rastgele bir film dönerdi.
         None if looks_like_link(query) => return Ok(None),
-        None => return search_film(client, query).await,
+        None => search_film(client, query).await?,
         Some(link) => match Target::from_url(&link) {
             Some(target) => target.slug().map(str::to_string),
             // Kanonik olmayan tek bağlantı `boxd.it` kısa linkidir: varılan adres hedefi verir.
@@ -1823,13 +1821,30 @@ pub async fn find_film(client: &reqwest::Client, query: &str) -> Result<Option<F
     };
     let url = film_page_url(&slug);
     let html = found_body(get_page(client, &url).await?)?;
-    Ok(html.map(|html| FilmRef {
-        title: first_capture(&OG_TITLE_REGEX, &html)
-            .map(|title| unescape_html(&title))
-            .unwrap_or_else(|| slug.clone()),
-        slug,
-        url,
-    }))
+    Ok(html.map(|html| film_ref(&html, slug)))
+}
+
+/// Film sayfası → başlık, yıl, poster. JSON-LD okunamazsa başlık `og:title` (ya da slug) olur.
+fn film_ref(html: &str, slug: String) -> FilmRef {
+    let url = film_page_url(&slug);
+    match parse_film(html, &url) {
+        Ok(film) => FilmRef {
+            slug,
+            title: film.title,
+            year: film.year,
+            url,
+            poster: film.poster,
+        },
+        Err(_) => FilmRef {
+            title: first_capture(&OG_TITLE_REGEX, html)
+                .map(|title| unescape_html(&title))
+                .unwrap_or_else(|| slug.clone()),
+            slug,
+            year: None,
+            url,
+            poster: None,
+        },
+    }
 }
 
 fn looks_like_link(query: &str) -> bool {
@@ -1853,7 +1868,8 @@ fn film_link(query: &str) -> Option<String> {
         .map(|post| post.original_url)
 }
 
-async fn search_film(client: &reqwest::Client, query: &str) -> Result<Option<FilmRef>, String> {
+/// Aramanın ilk filminin slug'ı.
+async fn search_film(client: &reqwest::Client, query: &str) -> Result<Option<String>, String> {
     let mut url = url::Url::parse(&format!("{LETTERBOXD}/s/search/films/")).expect("sabit adres");
     url.path_segments_mut()
         .expect("sabit adres")
@@ -1861,7 +1877,9 @@ async fn search_film(client: &reqwest::Client, query: &str) -> Result<Option<Fil
         .push(query)
         .push("");
     let html = found_body(get_page(client, url.as_str()).await?)?;
-    Ok(html.as_deref().and_then(parse_search))
+    Ok(html
+        .as_deref()
+        .and_then(|html| first_capture(&SEARCH_RESULT_REGEX, html)))
 }
 
 /// 404 "yok" demektir; diğer hata durumları (engel, hız sınırı) `Err`: "bulunamadı" yazılmasın.
@@ -1871,16 +1889,6 @@ fn found_body(page: Page) -> Result<Option<String>, String> {
         (404, None) => Ok(None),
         (status, None) => Err(format!("Letterboxd sayfası {status} döndü: {}", page.url)),
     }
-}
-
-fn parse_search(html: &str) -> Option<FilmRef> {
-    let caps = SEARCH_RESULT_REGEX.captures(html)?;
-    let slug = caps[2].to_string();
-    Some(FilmRef {
-        title: unescape_html(&caps[1]),
-        url: film_page_url(&slug),
-        slug,
-    })
 }
 
 /// Bir hesabın filmle ilgili kaydı: puan (0,5–5) ve kalp.
@@ -1925,6 +1933,87 @@ fn parse_viewing(html: &str, user: &str, slug: &str) -> Viewing {
             liked: review.liked,
         },
     )
+}
+
+/// Components V2 metin sınırı (tüm metinler toplamı 4000); taşan satırlar "ve N kişi daha" olur.
+const WHO_WATCHED_TEXT_LIMIT: usize = 3_800;
+
+/// `/kimizledi` kartı (etkileşim yanıtı gövdesi): başlık, izleyen sayısı ve sunucu ortalaması
+/// posterle yan yana; altta puanlılar yüksekten düşüğe, sonra puansızlar (eşitlikte ada göre).
+pub fn who_watched_card(
+    film: &FilmRef,
+    mut watched: Vec<(String, Viewing)>,
+    total: usize,
+    failed: usize,
+) -> Value {
+    watched.sort_by(|(a_name, a), (b_name, b)| {
+        b.rating
+            .unwrap_or(0.0)
+            .total_cmp(&a.rating.unwrap_or(0.0))
+            .then_with(|| a_name.cmp(b_name))
+    });
+    let mut header = format!("## [{}]({})", escape_markdown(&film.title), film.url);
+    if let Some(year) = &film.year {
+        header.push_str(&format!(" ({year})"));
+    }
+    header.push_str(&format!("\n### {}/{total} kişi izledi", watched.len()));
+    let ratings: Vec<f64> = watched.iter().filter_map(|(_, v)| v.rating).collect();
+    if !ratings.is_empty() {
+        let average = ratings.iter().sum::<f64>() / ratings.len() as f64;
+        header.push_str(&format!(
+            "\n{} **{average:.1}**/5 sunucu ortalaması · {} puan",
+            stars(average),
+            ratings.len()
+        ));
+    }
+
+    let mut list = String::new();
+    let mut used = header.chars().count();
+    for (index, (user, viewing)) in watched.iter().enumerate() {
+        // Kullanıcı adı yalnızca harf, rakam ve `_` içerir: bağlantı metninde kaçış gerekmez.
+        let mut line = format!(
+            "{}. [{user}]({LETTERBOXD}/{user}/film/{}/)",
+            index + 1,
+            film.slug
+        );
+        if let Some(rating) = viewing.rating {
+            line.push(' ');
+            line.push_str(&stars(rating));
+        }
+        if viewing.liked {
+            line.push(' ');
+            line.push_str(&EMOJI_LIKE.tag());
+        }
+        if used + line.chars().count() + 40 > WHO_WATCHED_TEXT_LIMIT {
+            list.push_str(&format!("-# … ve {} kişi daha", watched.len() - index));
+            break;
+        }
+        used += line.chars().count() + 1;
+        list.push_str(&line);
+        list.push('\n');
+    }
+    if watched.is_empty() {
+        list.push_str("Sunucuda bu filmi izleyen yok.");
+    }
+    if failed > 0 {
+        list.truncate(list.trim_end().len());
+        list.push_str(&format!("\n-# {failed} hesap şu an okunamadı."));
+    }
+
+    let alt = format!("{} posteri", film.title);
+    json!({
+        "flags": COMPONENTS_V2_FLAG,
+        "allowed_mentions": { "parse": [] },
+        "components": [{
+            "type": TYPE_CONTAINER,
+            "accent_color": LETTERBOXD_GREEN,
+            "components": [
+                section(vec![text(header)], film.poster.as_deref(), &film.url, &alt),
+                { "type": TYPE_SEPARATOR, "spacing": 1 },
+                text(list.trim_end()),
+            ],
+        }],
+    })
 }
 
 fn parse_diary(xml: &str) -> Vec<DiaryEntry> {
@@ -2507,6 +2596,105 @@ mod tests {
         assert_eq!(button_icons(&card), vec!["letterboxd", "lb_play", "", ""]);
     }
 
+    fn batman() -> FilmRef {
+        FilmRef {
+            slug: "the-batman".into(),
+            title: "The Batman".into(),
+            year: Some("2022".into()),
+            url: "https://letterboxd.com/film/the-batman/".into(),
+            poster: Some("https://a.ltrbxd.com/poster.jpg".into()),
+        }
+    }
+
+    #[test]
+    fn who_watched_card_links_users_and_orders_by_rating() {
+        let seen = |rating, liked| Viewing { rating, liked };
+        let card = who_watched_card(
+            &batman(),
+            vec![
+                ("cem".into(), seen(None, false)),
+                ("ana_b".into(), seen(Some(3.0), false)),
+                ("bob".into(), seen(Some(4.5), true)),
+            ],
+            5,
+            1,
+        );
+        assert_eq!(card["flags"], COMPONENTS_V2_FLAG);
+        assert_eq!(card["allowed_mentions"]["parse"], json!([]));
+        let container = &card["components"][0];
+        assert_eq!(container["accent_color"], LETTERBOXD_GREEN);
+        let section = &container["components"][0];
+        assert_eq!(
+            section["accessory"]["media"]["url"],
+            "https://a.ltrbxd.com/poster.jpg"
+        );
+        let header = section["components"][0]["content"].as_str().unwrap();
+        let star = EMOJI_STAR.tag();
+        assert_eq!(
+            header,
+            format!(
+                "## [The Batman](https://letterboxd.com/film/the-batman/) (2022)\n\
+                 ### 3/5 kişi izledi\n\
+                 {} **3.8**/5 sunucu ortalaması · 2 puan",
+                star.repeat(4)
+            )
+        );
+        let list = container["components"][2]["content"].as_str().unwrap();
+        assert_eq!(
+            list,
+            format!(
+                "1. [bob](https://letterboxd.com/bob/film/the-batman/) {}{} {}\n\
+                 2. [ana_b](https://letterboxd.com/ana_b/film/the-batman/) {}\n\
+                 3. [cem](https://letterboxd.com/cem/film/the-batman/)\n\
+                 -# 1 hesap şu an okunamadı.",
+                star.repeat(4),
+                EMOJI_HALF.tag(),
+                EMOJI_LIKE.tag(),
+                star.repeat(3)
+            )
+        );
+    }
+
+    #[test]
+    fn who_watched_card_stays_under_the_text_limit() {
+        let watched = (0..50)
+            .map(|i| {
+                (
+                    format!("kullanici_adi_{i:03}"),
+                    Viewing {
+                        rating: Some(4.5),
+                        liked: true,
+                    },
+                )
+            })
+            .collect();
+        let card = who_watched_card(&batman(), watched, 50, 0);
+        let texts = card["components"][0]["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                c["content"]
+                    .as_str()
+                    .or_else(|| c["components"][0]["content"].as_str())
+                    .unwrap_or_default()
+                    .chars()
+                    .count()
+            })
+            .sum::<usize>();
+        assert!(texts <= 4_000, "{texts}");
+        let list = card["components"][0]["components"][2]["content"]
+            .as_str()
+            .unwrap();
+        assert!(list.ends_with("kişi daha"), "{list}");
+
+        let empty = who_watched_card(&batman(), Vec::new(), 3, 0);
+        assert_eq!(
+            empty["components"][0]["components"][2]["content"],
+            "Sunucuda bu filmi izleyen yok."
+        );
+    }
+
     #[test]
     fn who_watched_reads_viewing_and_search_result() {
         assert_eq!(
@@ -2524,17 +2712,12 @@ mod tests {
                 liked: false
             }
         );
-        let html = r#"<div data-item-name="Am&#233;lie (2001)" data-item-slug="amelie" data-x="1"></div>
+        let html = r#"<div data-item-name="Amélie (2001)" data-item-slug="amelie" data-x="1"></div>
             <div data-item-name="Other" data-item-slug="other"></div>"#;
         assert_eq!(
-            parse_search(html),
-            Some(FilmRef {
-                slug: "amelie".into(),
-                title: "Amélie (2001)".into(),
-                url: "https://letterboxd.com/film/amelie/".into(),
-            })
+            first_capture(&SEARCH_RESULT_REGEX, html).as_deref(),
+            Some("amelie")
         );
-        assert_eq!(parse_search("<html></html>"), None);
 
         // Elle yazılan bağlantılar da kanonik biçime gelir.
         for link in [
