@@ -69,7 +69,7 @@ Kullanıcının linkle yazdığı not kartın **dışında**, üstte düz metin 
    durur; gizli kartta metin gösterilmez. Veri `BuiltinPost::reply_to`'dan gelir, alıntı yuvasını kullanmaz.
 1. Yazar satırı: ad kalın, `@kullanıcı` normal ağırlıkta (`**Ad** ✓ [@kullanıcı](profil)`). Ad kullanıcı
    adıyla aynıysa yalnızca bağlantılı ad yazılır; yazarı yalnızca platform adı olan (OG) gönderide satır
-   yoktur. Reddit'te üst satır küçük gridir: `-# **r/alt** • flair • Posted by u/kullanıcı`.
+   yoktur. Reddit'te üst satır küçük gridir: `-# **[r/alt](https://www.reddit.com/r/alt)** • flair • Posted by u/kullanıcı` (topluluk adı subreddit'e bağlantılı).
 2. Gönderi metni. Reddit başlığı `### Başlık` (gizliyken kalın), gövdesi `REDDIT_BODY_LIMIT` (700)
    karakterde `… [Devamını oku]` ile kesilir. Düz metin kaynaklarında satır başındaki `>`, `#`, `-#`
    kaçırılır (`escape_block_markers`); Reddit'in markdown'ı korunur.

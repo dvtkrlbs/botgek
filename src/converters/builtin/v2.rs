@@ -9,7 +9,7 @@
 //! kullanıcının yazdığı metin                                     ← kartın DIŞINDA (üstünde)
 //! ┌────────────────────────────────────────────────────────────┐
 //! │ **Ad <:verified:...> ([@kullanici](https://x.com/kullanici))**   ← kalın yazar satırı
-//! │    (Reddit: `**r/alt • flair • Posted by [u/kullanici](profil)**`)   ← profil resmi yok
+//! │    (Reddit: `**[r/alt](subreddit)** • flair • Posted by [u/kullanici](profil)`)   ← profil resmi yok
 //! │ gönderi metni
 //! │ ────────────────────── (varsa) ince ayraç çizgisi ─────────
 //! │ > <:quote:...> [Alıntılanan](link): **Ad** ([**@kullanici**](profil))
@@ -775,7 +775,7 @@ fn text(content: impl Into<String>) -> Value {
 ///
 /// Kullanıcı adı **kalın ve büyük** gösterilir (önceki tasarım): X'te
 /// `**Ad <:verified:> ([@kullanıcı](profil))**`, Reddit'te
-/// `**r/alt • flair • Posted by [u/kullanıcı](profil)**`. Dolgu/alt bilgi satırları
+/// `**[r/alt](subreddit)** • flair • Posted by [u/kullanıcı](profil)`. Dolgu/alt bilgi satırları
 /// (`-# `) yalnızca metrik, çeviri notu ve link için kullanılır.
 ///
 /// Profil resmi (avatar) hiçbir platformda gösterilmez: Discord kartın sağ üstünde ayrı bir
@@ -800,7 +800,7 @@ fn header_line(post: &BuiltinPost, emojis: &EmojiSettings) -> String {
 }
 
 /// Reddit üst satırının gövdesi:
-/// `r/alt • <flair> • Posted by [u/kullanici](profil)` (yerleşik Reddit önizlemesi düzeni).
+/// `[r/alt](subreddit) • <flair> • Posted by [u/kullanici](profil)` (yerleşik Reddit önizlemesi düzeni).
 ///
 /// Topluluk etiketi (`extra_label`) ve flair **burada** gösterilir; bu yüzden alt bilgide
 /// tekrarlanmaz. Profil bağlantısı biliniyorsa `u/kullanici` tıklanabilir olur.
@@ -812,10 +812,18 @@ fn reddit_header_body(post: &BuiltinPost) -> String {
         .map(str::trim)
         .filter(|label| !label.is_empty())
     {
-        // İlk parça topluluktur (`r/alt`), kalın yazılır; flair gibi kalanlar düz kalır.
+        // İlk parça topluluktur (`r/alt`), kalın ve subreddit'e bağlantılı yazılır; flair gibi
+        // kalanlar düz kalır. Yanıt kartında ilk parça `Yanıt`tır, bağlantı almaz.
         let mut segments = label.splitn(2, " • ");
         if let Some(community) = segments.next() {
-            parts.push(format!("**{community}**"));
+            let subreddit = community
+                .strip_prefix("r/")
+                .filter(|name| !name.is_empty())
+                .filter(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+            parts.push(match subreddit {
+                Some(name) => format!("**[{community}](https://www.reddit.com/r/{name})**"),
+                None => format!("**{community}**"),
+            });
         }
         parts.extend(segments.map(str::to_string));
     }
@@ -2056,11 +2064,30 @@ mod tests {
         // Üst satır: `r/alt • flair • Posted by u/kullanici` (yerleşik Reddit önizlemesi düzeni).
         assert_eq!(
             texts(&payload)[0],
-            "-# **r/rust** • 128 yorum • Posted by u/rustfan"
+            "-# **[r/rust](https://www.reddit.com/r/rust)** • 128 yorum • Posted by u/rustfan"
         );
         // Metrikler: oy önce, yorum sonra; aşağı oy gösterilmez (yerleşik düzen).
         assert!(texts(&payload).iter().any(|line| line
             == "-# <:upvote:1558392173311823973> 42 upvotes • <:redditcomments:1558393193018564718> 128 comments"));
+    }
+
+    #[test]
+    fn reddit_header_links_only_real_subreddits() {
+        let mut post = BuiltinPost::new(
+            Platform::Reddit,
+            "https://www.reddit.com/r/rust/comments/1",
+            Author::new("u/rustfan", ""),
+        );
+        post.extra_label = Some("Yanıt • u/biri".to_string());
+        assert_eq!(
+            reddit_header_body(&post),
+            "**Yanıt** • u/biri • Posted by u/rustfan"
+        );
+        post.extra_label = Some("r/a](https://kötü) • x".to_string());
+        assert!(
+            reddit_header_body(&post).starts_with("**r/a](https://kötü)**"),
+            "geçersiz ad bağlantıya konmaz"
+        );
     }
 
     #[test]
@@ -2157,7 +2184,7 @@ mod tests {
 
         assert_eq!(
             texts(&payload)[0],
-            "-# **r/rust** • Posted by [u/rustfan](https://www.reddit.com/user/rustfan)"
+            "-# **[r/rust](https://www.reddit.com/r/rust)** • Posted by [u/rustfan](https://www.reddit.com/user/rustfan)"
         );
     }
 
