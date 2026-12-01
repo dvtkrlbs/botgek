@@ -59,7 +59,7 @@ static BLANK_LINES_REGEX: LazyLock<Regex> =
 
 /// Reddit etiketindeki özel emoji kodu (`:br1:`, `:discussion:`).
 static FLAIR_EMOJI_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r":[A-Za-z0-9_-]+:").expect("geçerli etiket emoji regex"));
+    LazyLock::new(|| Regex::new(r":[A-Za-z][A-Za-z0-9_-]*:").expect("geçerli etiket emoji regex"));
 
 /// Yorum metnindeki gömülü medya yer tutucusu: `![video](hnvft7osm54i1)`, `![gif](giphy|id)`.
 /// Kimlik bir adres değildir, Discord'da ham metin olarak görünürdü; medya karta ayrıca konur.
@@ -475,8 +475,10 @@ fn comment_post(comment: &RedditPost) -> Option<BuiltinPost> {
         .map(str::trim)
         .filter(|body| !body.is_empty() && *body != "[removed]" && *body != "[deleted]")?;
     let mut card = reddit_to_post(comment, comment);
-    card.text = reddit_text(&INLINE_MEDIA_REGEX.replace_all(body, ""));
-    if card.media.is_empty() {
+    card.text = reddit_text(body);
+    // Yer tutucu yalnız medya karta konduysa silinir; kimliksiz JSON yolunda medya gelmez.
+    if card.media.is_empty() && !comment.inline_media.is_empty() {
+        card.text = reddit_text(&INLINE_MEDIA_REGEX.replace_all(body, ""));
         card.media = comment.inline_media.clone();
     }
     Some(card)
@@ -1686,6 +1688,11 @@ mod tests {
             Some("r/FortniteBR • DISCUSSION")
         );
         assert_eq!(label(":discussion:").as_deref(), Some("r/FortniteBR"));
+        assert_eq!(
+            label("Game Thread 20:00:00").as_deref(),
+            Some("r/FortniteBR • Game Thread 20:00:00"),
+            "saat emoji sayılmamalı"
+        );
     }
 
     #[test]
@@ -1707,6 +1714,15 @@ mod tests {
         let card = comment_post(&comment).unwrap();
         assert_eq!(card.text, "be bolder  OP");
         assert_eq!(card.media.len(), 1);
+
+        // Medya gelmediyse (kimliksiz JSON yolu) yer tutucu silinmez: yorum boş kalmasın.
+        let bare = RedditPost {
+            inline_media: Vec::new(),
+            ..comment
+        };
+        let card = comment_post(&bare).unwrap();
+        assert!(card.text.starts_with("![video](hnvft7osm54i1)"));
+        assert!(card.media.is_empty());
     }
 
     #[test]
