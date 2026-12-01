@@ -233,6 +233,16 @@ static YOUTUBE_COMMUNITY_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)https?://(?:www\.|m\.)?youtube\.com/post/[A-Za-z0-9_-]+[^\s<>()]*")
         .expect("geçerli YouTube community regex")
 });
+/// YouTube videosu: `watch?v=`, `shorts/` ve `youtu.be/`. Kimlik spoiler biçiminde 2., düz biçimde
+/// 1. gruptadır.
+static YOUTUBE_VIDEO_SPOILER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\|\|\s*(https?://(?:(?:www\.|m\.)?youtube\.com/(?:watch\?(?:[^\s<>()#|]*&)?v=|shorts/)|youtu\.be/)([A-Za-z0-9_-]{11}))[^\s|]*\s*\|\|")
+        .expect("geçerli YouTube video spoiler regex")
+});
+static YOUTUBE_VIDEO_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)https?://(?:(?:www\.|m\.)?youtube\.com/(?:watch\?(?:[^\s<>()#]*&)?v=|shorts/)|youtu\.be/)([A-Za-z0-9_-]{11})[^\s<>()]*")
+        .expect("geçerli YouTube video regex")
+});
 
 // ==================== MINIFLUX ====================
 // Herkese açık paylaşım: `{http|https}://{sunucu}[/alt/dizin]/share/{40 onaltılık}`. Sunucu ya
@@ -927,6 +937,18 @@ fn parse_youtube(raw_content: &str) -> Option<ParsedPost> {
         &YOUTUBE_COMMUNITY_REGEX,
         |caps| canonical_path_url(whole_link(caps)?, "www.youtube.com"),
     )
+    .or_else(|| {
+        match_pair(
+            raw_content,
+            Platform::YouTube,
+            &YOUTUBE_VIDEO_SPOILER_REGEX,
+            &YOUTUBE_VIDEO_REGEX,
+            |caps| {
+                let id = caps.get(2).or_else(|| caps.get(1))?.as_str();
+                Some(format!("https://www.youtube.com/watch?v={id}"))
+            },
+        )
+    })
 }
 
 /// Miniflux paylaşım bağlantısı. Kanonik biçim `{şema}://{sunucu}{alt dizin}/share/{kod}`
@@ -1538,6 +1560,26 @@ mod tests {
                 "hello https://m.youtube.com/post/UCabc_123",
                 Platform::YouTube,
                 "https://www.youtube.com/post/UCabc_123",
+            ),
+            (
+                "https://www.youtube.com/watch?list=PL1&v=dQw4w9WgXcQ&t=10s",
+                Platform::YouTube,
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            ),
+            (
+                "bak https://youtu.be/dQw4w9WgXcQ?si=abc",
+                Platform::YouTube,
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            ),
+            (
+                "https://youtube.com/shorts/a-B_c1d2e3f",
+                Platform::YouTube,
+                "https://www.youtube.com/watch?v=a-B_c1d2e3f",
+            ),
+            (
+                "||https://www.youtube.com/watch?v=dQw4w9WgXcQ||",
+                Platform::YouTube,
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             ),
         ];
         for (input, platform, url) in cases {

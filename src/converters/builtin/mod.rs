@@ -310,7 +310,7 @@ pub async fn fetch(
             Platform::Trendyol => trendyol::fetch(client, parsed).await,
             Platform::Hepsiburada => hepsiburada::fetch(client, parsed).await,
             Platform::Facebook => facebook::fetch(client, parsed).await,
-            Platform::YouTube => youtube::fetch(client, parsed).await,
+            Platform::YouTube => youtube::fetch(client, parsed, config.cobalt_url.as_ref()).await,
         }
     })
     .await;

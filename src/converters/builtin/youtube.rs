@@ -6,8 +6,15 @@
 //! Sayfa `hl=en` ile istenir: beğeni ve tarih metinleri İngilizce biçimde okunur. YouTube yalnızca
 //! göreli tarih verir (`4 days ago`); kartın göreli zamanı bundan türetilir. Gönderi okunamazsa
 //! (üyelere özel, kaldırılmış) sayfanın genel önizlemesine düşülür.
+//!
+//! **Video** (`watch?v=`, `shorts/`, `youtu.be/`): 5 dakika ve altıysa kendi barındırdığımız
+//! cobalt'tan sesli MP4 olarak çekilir, belleğe alınmadan Zipline'a aktarılır ve kart Zipline
+//! adresinden oynar (Reddit videoları gibi). Uzun videolar, canlı yayınlar ya da cobalt/Zipline
+//! tanımlı değilse hata dönülür: orijinal mesaja dokunulmaz, Discord kendi oynatıcısını gösterir.
 
-use serde_json::Value;
+use std::time::Duration;
+
+use serde_json::{Value, json};
 use tracing::debug;
 
 use super::render::escape_markdown;
@@ -19,9 +26,24 @@ const YOUTUBE: &str = "https://www.youtube.com";
 const MAX_IMAGES: usize = 10;
 /// Kartta gösterilecek en geniş görsel sürümü (piksel).
 const MAX_IMAGE_WIDTH: u64 = 2048;
+/// Bu süreyi (saniye) aşan videolar dönüştürülmez.
+const MAX_VIDEO_SECS: u64 = 300;
+/// Denenecek kaliteler: 1080p Zipline'ın dosya sınırını aşarsa 720p.
+const QUALITIES: [&str; 2] = ["1080", "720"];
+/// cobalt'ın indirme adresini vermesi (YouTube'dan akış bilgisini çeker).
+const COBALT_TIMEOUT: Duration = Duration::from_secs(20);
+/// cobalt → Zipline aktarımı. Ölçülen: 1080p 3,5 dk (93 MB) yerel ağda ~7 sn.
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Topluluk gönderisini çeker ve karta dönüştürür.
-pub async fn fetch(client: &reqwest::Client, parsed: &ParsedPost) -> Result<BuiltinPost, String> {
+/// Topluluk gönderisini ya da kısa videoyu çeker ve karta dönüştürür.
+pub async fn fetch(
+    client: &reqwest::Client,
+    parsed: &ParsedPost,
+    cobalt: Option<&url::Url>,
+) -> Result<BuiltinPost, String> {
+    if let Some(id) = video_id(&parsed.original_url) {
+        return fetch_video(client, &id, cobalt).await;
+    }
     let Some(id) = post_id(&parsed.original_url) else {
         return preview::fetch(parsed, Platform::YouTube).await;
     };
@@ -48,10 +70,167 @@ fn post_id(url: &str) -> Option<String> {
     valid.then(|| id.to_string())
 }
 
-/// Sayfadaki `var ytInitialData = {...};` nesnesini okur. Nesnenin sonu JSON çözücüyle
-/// bulunur: metin içinde geçen `;</script>` değeri erken kesmez.
+/// `https://www.youtube.com/watch?v={id}` (ayrıştırıcının video biçimi) → 11 karakterlik id.
+fn video_id(url: &str) -> Option<String> {
+    let id = url.strip_prefix(YOUTUBE)?.strip_prefix("/watch?v=")?;
+    let valid = id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    valid.then(|| id.to_string())
+}
+
+async fn fetch_video(
+    client: &reqwest::Client,
+    id: &str,
+    cobalt: Option<&url::Url>,
+) -> Result<BuiltinPost, String> {
+    let cobalt = cobalt.ok_or("COBALT_URL tanımlı değil")?;
+    if super::zipline::domain().is_none() {
+        return Err("YouTube videosu için Zipline gerekli".into());
+    }
+    let html = super::get_text(client, &format!("{YOUTUBE}/watch?v={id}&hl=en&gl=US")).await?;
+    let (mut post, duration) = video_from_html(id, &html)?;
+    let mut last_error = String::new();
+    for quality in QUALITIES {
+        match host_video(client, cobalt, id, quality).await {
+            Ok(url) => {
+                post.media.push(Media {
+                    alt: None,
+                    kind: MediaKind::Video,
+                    url,
+                    poster: Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")),
+                    width: None,
+                    height: None,
+                    duration: Some(duration),
+                });
+                return Ok(post);
+            }
+            Err(err) => {
+                debug!("YouTube {id} {quality}p barındırılamadı: {err}");
+                last_error = err;
+            }
+        }
+    }
+    Err(last_error)
+}
+
+/// cobalt'tan videonun indirme adresini alır ve dosyayı Zipline'a aktarır.
+async fn host_video(
+    client: &reqwest::Client,
+    cobalt: &url::Url,
+    id: &str,
+    quality: &str,
+) -> Result<String, String> {
+    let reply: Value = client
+        .post(cobalt.clone())
+        .header("accept", "application/json")
+        .json(&json!({ "url": format!("{YOUTUBE}/watch?v={id}"), "videoQuality": quality }))
+        .timeout(COBALT_TIMEOUT)
+        .send()
+        .await
+        .map_err(|err| format!("cobalt isteği başarısız: {err}"))?
+        .json()
+        .await
+        .map_err(|err| format!("cobalt yanıtı çözülemedi: {err}"))?;
+    let download = match reply.get("status").and_then(Value::as_str) {
+        Some("tunnel" | "redirect") => reply.get("url").and_then(Value::as_str),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        let code = str_at(&reply, &["error", "code"]).unwrap_or("bilinmeyen yanıt");
+        format!("cobalt videoyu vermedi: {code}")
+    })?;
+    let source = client
+        .get(download)
+        .timeout(TRANSFER_TIMEOUT)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|err| format!("cobalt indirmesi başarısız: {err}"))?;
+    super::zipline::upload_stream(
+        client,
+        source,
+        &format!("{id}.mp4"),
+        "video/mp4",
+        TRANSFER_TIMEOUT,
+    )
+    .await
+}
+
+/// İzleme sayfasındaki `ytInitialPlayerResponse` (başlık, süre, kanal, izlenme, tarih) ve
+/// `ytInitialData` (kanal avatarı, beğeni) → video medyası henüz eklenmemiş kart ve süre.
+fn video_from_html(id: &str, html: &str) -> Result<(BuiltinPost, u64), String> {
+    let player = embedded_json(html, "var ytInitialPlayerResponse = ")
+        .ok_or("ytInitialPlayerResponse bulunamadı")?;
+    let status = str_at(&player, &["playabilityStatus", "status"]).unwrap_or_default();
+    if status != "OK" {
+        return Err(format!("video oynatılamıyor: {status}"));
+    }
+    let details = player.get("videoDetails").ok_or("videoDetails yok")?;
+    let duration: u64 = str_at(details, &["lengthSeconds"])
+        .and_then(|secs| secs.parse().ok())
+        .unwrap_or(0);
+    // Süresi 0 olan canlı yayındır.
+    if !(1..=MAX_VIDEO_SECS).contains(&duration) {
+        return Err(format!(
+            "video {duration} sn; yalnızca {MAX_VIDEO_SECS} sn ve altı dönüştürülür"
+        ));
+    }
+
+    let micro = player.pointer("/microformat/playerMicroformatRenderer");
+    let handle = micro
+        .and_then(|m| str_at(m, &["ownerProfileUrl"]))
+        .and_then(|url| url.split_once("/@"))
+        .map(|(_, handle)| urlencoding::decode(handle).unwrap_or_default().into_owned())
+        .unwrap_or_default();
+    let name = str_at(details, &["author"]).unwrap_or_default();
+    let mut author = Author::new(name.trim(), handle.as_str());
+    let channel_id = str_at(details, &["channelId"]).filter(|channel| {
+        channel
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    });
+    author.profile_url = if !handle.is_empty() {
+        url::Url::parse(&format!("{YOUTUBE}/@{handle}"))
+            .ok()
+            .map(String::from)
+    } else {
+        channel_id.map(|channel| format!("{YOUTUBE}/channel/{channel}"))
+    };
+    let data = initial_data(html);
+    author.avatar = data
+        .as_ref()
+        .and_then(|data| find(data, "videoOwnerRenderer"))
+        .and_then(|owner| best_thumbnail(owner.get("thumbnail")));
+
+    let mut post = BuiltinPost::new(Platform::YouTube, format!("{YOUTUBE}/watch?v={id}"), author);
+    post.title = str_at(details, &["title"])
+        .map(clean)
+        .filter(|title| !title.trim().is_empty());
+    post.created_at = micro
+        .and_then(|m| str_at(m, &["publishDate"]))
+        .and_then(super::parse_timestamp);
+    post.stats.views = str_at(details, &["viewCount"]).and_then(|views| views.parse().ok());
+    post.stats.likes = data
+        .as_ref()
+        .and_then(|data| find(data, "likeButtonViewModel"))
+        .and_then(|like| find(like, "buttonViewModel"))
+        .and_then(|button| button.get("title").and_then(Value::as_str))
+        .and_then(super::parse_compact_count)
+        .unwrap_or(0);
+    Ok((post, duration))
+}
+
+/// Sayfadaki `var ytInitialData = {...};` nesnesini okur.
 fn initial_data(html: &str) -> Option<Value> {
-    let start = html.find("var ytInitialData = ")? + "var ytInitialData = ".len();
+    embedded_json(html, "var ytInitialData = ")
+}
+
+/// Sayfada `marker` ardından gelen JSON nesnesi. Nesnenin sonu JSON çözücüyle bulunur: metin
+/// içinde geçen `;</script>` değeri erken kesmez.
+fn embedded_json(html: &str, marker: &str) -> Option<Value> {
+    let start = html.find(marker)? + marker.len();
     serde_json::Deserializer::from_str(&html[start..])
         .into_iter::<Value>()
         .next()?
@@ -374,6 +553,68 @@ mod tests {
             "accessibilityData":{"accessibilityData":{"label":"Like this post along with 2,389 other people"}}}}}}
     }}}}]}};</script>"#;
 
+    /// Canlı izleme sayfasından kısaltılmış `ytInitialPlayerResponse` + `ytInitialData`.
+    const WATCH: &str = r#"<script>var ytInitialPlayerResponse = {"playabilityStatus":{"status":"OK"},
+        "videoDetails":{"videoId":"dQw4w9WgXcQ","title":"Rick Astley - Never Gonna Give You Up","lengthSeconds":"213",
+            "channelId":"UCuAXFkgsw1L7xaCfnd5JJOw","author":"Rick Astley","viewCount":"1842781866","isLiveContent":false},
+        "microformat":{"playerMicroformatRenderer":{"publishDate":"2009-10-24T23:57:33-07:00",
+            "ownerProfileUrl":"http://www.youtube.com/@RickAstleyYT"}}};</script>
+        <script>var ytInitialData = {"contents":{"x":[{"videoOwnerRenderer":{"thumbnail":{"thumbnails":[
+            {"url":"https://yt3.ggpht.com/av=s88","width":88},{"url":"https://yt3.ggpht.com/av=s176","width":176}]}}},
+            {"likeButtonViewModel":{"toggleButtonViewModel":{"toggleButtonViewModel":{"defaultButtonViewModel":
+            {"buttonViewModel":{"iconName":"LIKE","title":"19M"}}}}}}]}};</script>"#;
+
+    #[test]
+    fn video_id_comes_from_the_canonical_watch_url() {
+        assert_eq!(
+            video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ").as_deref(),
+            Some("dQw4w9WgXcQ")
+        );
+        assert_eq!(video_id("https://www.youtube.com/watch?v=short"), None);
+        assert_eq!(video_id("https://www.youtube.com/post/Ugkx_a-1"), None);
+    }
+
+    #[test]
+    fn short_video_page_becomes_a_card_without_media_yet() {
+        let (post, duration) = video_from_html("dQw4w9WgXcQ", WATCH).unwrap();
+        assert_eq!(duration, 213);
+        assert_eq!(post.url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert_eq!(
+            post.title.as_deref(),
+            Some("Rick Astley - Never Gonna Give You Up")
+        );
+        assert_eq!(post.author.name, "Rick Astley");
+        assert_eq!(post.author.handle, "RickAstleyYT");
+        assert_eq!(
+            post.author.profile_url.as_deref(),
+            Some("https://www.youtube.com/@RickAstleyYT")
+        );
+        assert_eq!(
+            post.author.avatar.as_deref(),
+            Some("https://yt3.ggpht.com/av=s176")
+        );
+        assert_eq!(post.created_at, Some(1_256_453_853));
+        assert_eq!(post.stats.views, Some(1_842_781_866));
+        assert_eq!(post.stats.likes, 19_000_000);
+        assert!(post.media.is_empty());
+    }
+
+    #[test]
+    fn long_live_and_unplayable_videos_are_refused() {
+        for (from, to) in [
+            (r#""lengthSeconds":"213""#, r#""lengthSeconds":"301""#),
+            (r#""lengthSeconds":"213""#, r#""lengthSeconds":"0""#),
+            (r#""status":"OK""#, r#""status":"LOGIN_REQUIRED""#),
+        ] {
+            assert!(
+                video_from_html("dQw4w9WgXcQ", &WATCH.replace(from, to)).is_err(),
+                "{to}"
+            );
+        }
+        let edge = WATCH.replace(r#""lengthSeconds":"213""#, r#""lengthSeconds":"300""#);
+        assert!(video_from_html("dQw4w9WgXcQ", &edge).is_ok());
+    }
+
     #[test]
     fn post_id_comes_from_the_canonical_url() {
         assert_eq!(
@@ -475,7 +716,7 @@ mod tests {
             user_comment: None,
             original_url: url,
         };
-        let post = fetch(&reqwest::Client::new(), &parsed)
+        let post = fetch(&reqwest::Client::new(), &parsed, None)
             .await
             .expect("gönderi okunmalı");
         println!("{post:#?}");

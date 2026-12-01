@@ -55,11 +55,60 @@ async fn send(
     config: &ZiplineConfig,
     file: &MediaFile,
 ) -> Result<String, String> {
+    let (boundary, body) = multipart(file);
+    post(client, config, &boundary, body.into(), UPLOAD_TIMEOUT).await
+}
+
+/// Kaynak yanıtı belleğe almadan Zipline'a aktarır (YouTube videoları 100 MB'ı aşabilir; botun
+/// bellek sınırı buna dayanmaz). Boyut önceden bilinmez; Zipline'ın kendi dosya sınırı geçerlidir.
+pub async fn upload_stream(
+    client: &reqwest::Client,
+    source: reqwest::Response,
+    filename: &str,
+    mime: &str,
+    timeout: Duration,
+) -> Result<String, String> {
+    use serenity::futures::{StreamExt, TryStreamExt, stream};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let config = ZIPLINE.get().ok_or("Zipline yapılandırılmamış")?;
+    let request = InFlight::start(HttpHost::Other);
+    let boundary = super::raw::boundary();
+    let head = multipart_head(&boundary, filename, mime);
+    let tail = format!("\r\n--{boundary}--\r\n").into_bytes();
+    let sent = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = sent.clone();
+    let body = stream::once(async move { Ok(head.into()) })
+        .chain(source.bytes_stream().inspect_ok(move |chunk| {
+            counter.fetch_add(chunk.len(), Ordering::Relaxed);
+        }))
+        .chain(stream::once(async move { Ok(tail.into()) }));
+    let result = post(
+        client,
+        config,
+        &boundary,
+        reqwest::Body::wrap_stream(body),
+        timeout,
+    )
+    .await;
+    match &result {
+        Ok(_) => request.success(sent.load(Ordering::Relaxed)),
+        Err(_) => request.error(),
+    }
+    result
+}
+
+async fn post(
+    client: &reqwest::Client,
+    config: &ZiplineConfig,
+    boundary: &str,
+    body: reqwest::Body,
+    timeout: Duration,
+) -> Result<String, String> {
     let endpoint = config
         .url
         .join("/api/upload")
         .map_err(|err| format!("Zipline adresi geçersiz: {err}"))?;
-    let (boundary, body) = multipart(file);
     let response = client
         .post(endpoint)
         .header("authorization", &config.token)
@@ -71,7 +120,7 @@ async fn send(
             "content-type",
             format!("multipart/form-data; boundary={boundary}"),
         )
-        .timeout(UPLOAD_TIMEOUT)
+        .timeout(timeout)
         .body(body)
         .send()
         .await
@@ -98,16 +147,20 @@ fn public_url(json: &Value, domain: &str) -> Option<String> {
 /// Tek dosyalık `multipart/form-data` gövdesi (`file` alanı).
 fn multipart(file: &MediaFile) -> (String, Vec<u8>) {
     let boundary = super::raw::boundary();
-    let filename = file.filename.replace(['"', '\r', '\n'], "_");
-    let mut body = format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n\
-         Content-Type: {}\r\n\r\n",
-        file.mime
-    )
-    .into_bytes();
+    let mut body = multipart_head(&boundary, &file.filename, &file.mime);
     body.extend_from_slice(&file.bytes);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     (boundary, body)
+}
+
+/// Dosya alanının başlığı (gövde ve kapanış sınırı hariç).
+fn multipart_head(boundary: &str, filename: &str, mime: &str) -> Vec<u8> {
+    let filename = filename.replace(['"', '\r', '\n'], "_");
+    format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n\
+         Content-Type: {mime}\r\n\r\n"
+    )
+    .into_bytes()
 }
 
 #[cfg(test)]

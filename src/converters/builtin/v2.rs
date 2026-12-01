@@ -428,7 +428,7 @@ fn generic_children(card: &V2Card<'_>) -> Vec<Value> {
 
     // Başlık, gövde ve (gizliyken) alıntı metni tek metin bileşeninde, tek spoiler içinde durur.
     let mut body: Vec<String> = Vec::new();
-    if card.post.platform == Platform::Reddit
+    if matches!(card.post.platform, Platform::Reddit | Platform::YouTube)
         && let Some(title) = card
             .post
             .title

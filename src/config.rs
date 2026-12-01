@@ -36,6 +36,10 @@ pub struct Config {
     /// indirip ürettiği videolar (Reddit birleştirmesi, Spotify önizlemesi, Twitch klibi)
     /// Discord'a ek olarak yüklenmek yerine Zipline'a yüklenir ve kart oradan oynar.
     pub zipline: Option<ZiplineConfig>,
+    /// Kendi barındırılan cobalt API'si (`COBALT_URL`, ör. `http://192.168.50.2:9000/`). Zipline ile
+    /// birlikte tanımlıysa 5 dakika ve altı YouTube videoları cobalt'tan çekilip Zipline'a
+    /// yüklenir ve kartta oynar; yoksa YouTube video bağlantılarına dokunulmaz.
+    pub cobalt_url: Option<url::Url>,
 }
 
 /// Zipline sunucusu: yükleme API'sinin adresi (yerel ağ olabilir), token ve dosya
@@ -115,6 +119,10 @@ impl std::fmt::Debug for Config {
             .field("dev_guild_id", &self.dev_guild_id)
             .field("owner_id", &self.owner_id)
             .field("zipline", &self.zipline)
+            .field(
+                "cobalt_url",
+                &self.cobalt_url.as_ref().map(url::Url::as_str),
+            )
             .finish()
     }
 }
@@ -207,6 +215,21 @@ impl Config {
             })
             .flatten();
 
+        let cobalt_url = env::var("COBALT_URL")
+            .ok()
+            .filter(|raw| !raw.trim().is_empty())
+            .and_then(|raw| {
+                let url = url::Url::parse(raw.trim())
+                    .ok()
+                    .filter(|url| matches!(url.scheme(), "http" | "https"));
+                if url.is_none() {
+                    tracing::warn!(
+                        "COBALT_URL={raw:?} geçersiz; YouTube videoları dönüştürülmeyecek"
+                    );
+                }
+                url
+            });
+
         Ok(Self {
             discord_token,
             delete_original,
@@ -218,6 +241,7 @@ impl Config {
             dev_guild_id,
             owner_id,
             zipline,
+            cobalt_url,
         })
     }
 }
