@@ -3,7 +3,7 @@
 ## Görev
 
 YouTube **topluluk gönderilerini** karta çevirir: kanal, metin, beğeni sayısı, görseller, paylaşılan video ve
-anket. **5 dakika ve altı videoları** (`watch?v=`, `shorts/`, `youtu.be/`) cobalt ve Zipline üzerinden kartta
+anket. **5 dakika ve altı videoları** (`watch?v=`, `shorts/`, `youtu.be/`) cobalt API'si uyumlu indirme servisi (`deploy/ytdlp`) ve Zipline üzerinden kartta
 oynatır.
 
 ## Dosyalar
@@ -32,7 +32,11 @@ videoları `https://www.youtube.com/watch?v={id}` biçimine indirir.
   kanal avatarı ve beğeni okunur (`video_from_html`). Oynatılamayan, canlı (süre 0) ya da 300 sn'yi aşan
   videolar hata döner.
 - `COBALT_URL`'e `{url, videoQuality}` gönderilir, dönen adres `zipline::upload_stream` ile belleğe alınmadan
-  Zipline'a aktarılır (`host_video`). Zipline'ın dosya sınırını aşan video hata döner. Kartın videosu
+  Zipline'a aktarılır (`host_video`). Boş yanıt yüklenmez (cobalt akışı alamayınca 200 ile boş gövde verir).
+- Servis: `deploy/ytdlp` (yt-dlp + ffmpeg + deno, aynı anda tek indirme, dosyayı bir kez verip siler).
+  Upstream cobalt (11.7, Nisan 2026) yeni yüklenen videolarda iOS istemcisinden boş dosya, oturumla
+  `WEB_EMBEDDED` istemcisinden `video.unavailable` döndürdü; bu yüzden yt-dlp'ye geçildi. YouTube
+  değişince `docker compose restart` yt-dlp'yi günceller. Zipline'ın dosya sınırını aşan video hata döner. Kartın videosu
   Zipline adresidir; render onu indirmeden oynatır, botun video boyutu ayarları devreye girmez.
 - Hata dönünce dönüştürme atlanır: orijinal mesaj kalır, Discord kendi YouTube oynatıcısını gösterir.
 
@@ -40,7 +44,7 @@ videoları `https://www.youtube.com/watch?v={id}` biçimine indirir.
 
 - Metin ve bağlantılar kaçışlanır (`escape_run`).
 - Topluluk gönderisinde zaman yaklaşık kabul edilir, kesin tarih varsayılmaz.
-- cobalt internete açılmaz; bot ona yerel ağdan, yalnızca `COBALT_URL` üzerinden gider.
+- İndirme servisi internete açılmaz; bot ona yerel ağdan, yalnızca `COBALT_URL` üzerinden gider.
 
 ## Değiştirirken
 

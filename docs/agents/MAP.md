@@ -143,7 +143,8 @@ Satır sayısı yaklaşık. **1000 satır üstü dosyayı baştan sona okumayın
 | `src/converters/builtin/pixiv.rs` | Pixiv eseri. |
 | `src/converters/builtin/tumblr.rs` | Tumblr (fxtumblr renderer + OG yedeği). |
 | `src/converters/builtin/facebook.rs` | Facebook gönderi/video/reel. |
-| `src/converters/builtin/youtube.rs` | YouTube topluluk gönderisi; 5 dk ve altı video (cobalt ─► Zipline). |
+| `src/converters/builtin/youtube.rs` | YouTube topluluk gönderisi; 5 dk ve altı video (`COBALT_URL` ─► Zipline). |
+| `deploy/ytdlp/` | `COBALT_URL` için cobalt API'si uyumlu yt-dlp servisi (Python, Docker). |
 | `src/converters/builtin/letterboxd.rs` | Letterboxd film/inceleme/profil kartları, günlük RSS ayrıştırma. (~2400) |
 | `src/converters/builtin/pager.rs` | 10'dan fazla görselli gönderide ◀ ▶ galeri sayfalama (`custom_id` = sayfa + bağlantı); Reddit "Devamını oku" metin sayfaları (ephemeral). |
 | `src/converters/builtin/miniflux.rs` | Miniflux paylaşım kartı + "Devamını oku" butonu. (~330) |

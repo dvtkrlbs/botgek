@@ -61,9 +61,10 @@ async fn send(
 
 /// Kaynak yanıtı belleğe almadan Zipline'a aktarır (YouTube videoları 100 MB'ı aşabilir; botun
 /// bellek sınırı buna dayanmaz). Boyut önceden bilinmez; Zipline'ın kendi dosya sınırı geçerlidir.
+/// Gövdesi boş kaynak yüklenmez: cobalt akışı alamayınca 200 ile boş yanıt verir.
 pub async fn upload_stream(
     client: &reqwest::Client,
-    source: reqwest::Response,
+    mut source: reqwest::Response,
     filename: &str,
     mime: &str,
     timeout: Duration,
@@ -72,13 +73,19 @@ pub async fn upload_stream(
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let config = ZIPLINE.get().ok_or("Zipline yapılandırılmamış")?;
+    let first = source
+        .chunk()
+        .await
+        .map_err(|err| format!("kaynak okunamadı: {err}"))?
+        .filter(|chunk| !chunk.is_empty())
+        .ok_or("kaynak boş yanıt verdi")?;
     let request = InFlight::start(HttpHost::Other);
     let boundary = super::raw::boundary();
     let head = multipart_head(&boundary, filename, mime);
     let tail = format!("\r\n--{boundary}--\r\n").into_bytes();
-    let sent = std::sync::Arc::new(AtomicUsize::new(0));
+    let sent = std::sync::Arc::new(AtomicUsize::new(first.len()));
     let counter = sent.clone();
-    let body = stream::once(async move { Ok(head.into()) })
+    let body = stream::iter([Ok(head.into()), Ok(first)])
         .chain(source.bytes_stream().inspect_ok(move |chunk| {
             counter.fetch_add(chunk.len(), Ordering::Relaxed);
         }))

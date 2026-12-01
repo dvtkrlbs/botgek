@@ -1,0 +1,11 @@
+# botgek'in COBALT_URL'i için cobalt API'si uyumlu yt-dlp servisi. Yalnızca yerel ağda çalıştırın.
+services:
+  ytdlp:
+    build: .
+    container_name: ytdlp
+    init: true
+    restart: unless-stopped
+    ports:
+      - 9000:9000/tcp
+    environment:
+      API_URL: "http://192.168.50.2:9000/"

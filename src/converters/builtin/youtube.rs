@@ -28,8 +28,9 @@ const MAX_IMAGES: usize = 10;
 const MAX_IMAGE_WIDTH: u64 = 2048;
 /// Bu süreyi (saniye) aşan videolar dönüştürülmez.
 const MAX_VIDEO_SECS: u64 = 300;
-/// cobalt'ın indirme adresini vermesi (YouTube'dan akış bilgisini çeker).
-const COBALT_TIMEOUT: Duration = Duration::from_secs(20);
+/// İndirme adresinin gelmesi. cobalt hemen verir; yt-dlp servisi (`deploy/ytdlp`) videoyu önce
+/// indirir (ölçülen 1080p: 8–13 sn) ve indirmeleri sıraya koyar.
+const COBALT_TIMEOUT: Duration = Duration::from_secs(120);
 /// cobalt → Zipline aktarımı. Ölçülen: 1080p 3,5 dk (93 MB) yerel ağda ~7 sn.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
 

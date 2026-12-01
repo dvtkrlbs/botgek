@@ -1158,11 +1158,10 @@ fn meta_line(card: &V2Card<'_>) -> String {
             .unwrap_or_else(|| post.platform.display_name().to_string()),
         Platform::Bluesky => "<:bluesky:1558392427729920100>".to_string(),
         Platform::Xbox => "<:xbox:1572717280398282752>".to_string(),
-        Platform::Twitch
-        | Platform::Pixiv
-        | Platform::Tumblr
-        | Platform::Facebook
-        | Platform::YouTube => post.platform.display_name().to_string(),
+        Platform::YouTube => "<:youtube:1563861929447923843>".to_string(),
+        Platform::Twitch | Platform::Pixiv | Platform::Tumblr | Platform::Facebook => {
+            post.platform.display_name().to_string()
+        }
         _ => post.platform.display_name().to_string(),
     });
 
