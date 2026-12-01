@@ -63,6 +63,20 @@ kartının kare aksesuarı posteri kırptığı için akış V2 kullanmaz. Buton
   silinmişse (404) takip de kaldırılır; geçici hatada kalanlar
   sonraki turda denenir; belirsiz sonuç yeniden gönderilmez. Kart `allowed_mentions: {parse: []}` ile gider.
 
+## Kim izledi
+
+`/kimizledi film:<ad ya da bağlantı>` (herkese açık, yalnızca sunucuda): sunucuda herhangi bir kanalın
+takip ettiği hesaplardan (`store::letterboxd_guild_users`) filmi kimlerin izlediğini, puanlarını, kalplerini
+ve ortalamayı tek mesajda yazar. Önbellek yoktur; her sorguda hesap başına bir istek gider (50 hesapta
+yaklaşık 20-30 sn).
+
+- Film: `letterboxd.com` / `boxd.it` bağlantısından slug, değilse `/s/search/films/{ad}/` ilk sonucu
+  (`find_film`). Başka alan adına istek gitmez.
+- İzleme: `/{kullanıcı}/film/{slug}/` 404 ise izlemedi; açılırsa `parse_review` puanı ve kalbi verir
+  (`viewing`). Kayıtsız izlemede ikisi boş kalır. Okunamayan hesaplar sayılıp ayrıca belirtilir.
+- Yıldızlar düz metindir (`★★★★½`): özel emoji etiketleri uzun listede 2000 karakter sınırını aşar.
+  Liste 1900 karakterde "… ve N kişi daha" ile kesilir.
+
 ## Değişmezler
 
 - Kullanıcı User-Agent'ı ve bot adı birlikte gönderilir. Tanıtıcıyı değiştirirken 403 riskini göz önüne alın.

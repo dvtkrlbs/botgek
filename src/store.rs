@@ -568,6 +568,23 @@ impl Db {
         })
     }
 
+    /// Sunucuda en az bir kanalın takip ettiği hesaplar, tekrarsız ve ada göre sıralı.
+    pub fn letterboxd_guild_users(&self, guild_id: GuildId) -> Vec<String> {
+        self.with_connection(crate::telemetry::DbOp::Follow, |connection| {
+            connection
+                .prepare(
+                    "SELECT DISTINCT username FROM letterboxd_follows
+                     WHERE guild_id = ?1 ORDER BY username",
+                )?
+                .query_map(params![guild_id.get() as i64], |row| row.get(0))?
+                .collect()
+        })
+        .unwrap_or_else(|err| {
+            warn!("Sunucunun Letterboxd hesapları okunamadı: {err}");
+            Vec::new()
+        })
+    }
+
     /// Kanala gönderilen son kaydı ilerletir (geri almaz; takip bu arada silindiyse etkisiz).
     pub fn set_letterboxd_last_entry(&self, channel_id: ChannelId, username: &str, entry: u64) {
         let result = self.with_connection(crate::telemetry::DbOp::Follow, |connection| {
@@ -716,6 +733,10 @@ pub fn follow_letterboxd(
 
 pub fn unfollow_letterboxd(channel_id: ChannelId, username: &str) -> bool {
     database().is_some_and(|db| db.unfollow_letterboxd(channel_id, username))
+}
+
+pub fn letterboxd_guild_users(guild_id: GuildId) -> Vec<String> {
+    database().map_or_else(Vec::new, |db| db.letterboxd_guild_users(guild_id))
 }
 
 pub fn letterboxd_follows(channel_id: Option<ChannelId>) -> Vec<LetterboxdFollow> {
@@ -882,6 +903,8 @@ mod tests {
         assert_eq!(follows.len(), 1);
         assert_eq!(follows[0].last_entry, 7);
         assert_eq!(db.letterboxd_follows(None).len(), 2);
+        assert_eq!(db.letterboxd_guild_users(guild), vec!["ana".to_string()]);
+        assert!(db.letterboxd_guild_users(GuildId::new(2)).is_empty());
 
         assert!(db.unfollow_letterboxd(channel, "ana"));
         assert!(!db.unfollow_letterboxd(channel, "ana"));

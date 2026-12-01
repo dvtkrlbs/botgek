@@ -275,6 +275,15 @@ static OG_IMAGE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
         .expect("geçerli og:image regex")
 });
 
+static OG_TITLE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)<meta\s+property="og:title"\s+content="([^"]+)""#)
+        .expect("geçerli og:title regex")
+});
+static SEARCH_RESULT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"data-item-name="([^"]+)"\s+data-item-slug="([a-z0-9-]+)""#)
+        .expect("geçerli arama sonucu regex")
+});
+
 /// Kart hedefi: film, kullanıcı incelemesi (yeniden izlemede kayıt numarasıyla), profil.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Target {
@@ -1781,6 +1790,120 @@ pub async fn diary(client: &reqwest::Client, user: &str) -> Result<Vec<DiaryEntr
     }
 }
 
+/// Sunucu sorgusunun filmi: slug ve görünen ad (`Parasite (2019)`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilmRef {
+    pub slug: String,
+    pub title: String,
+    pub url: String,
+}
+
+/// Film bağlantısı (`letterboxd.com/film/…`, kayıt bağlantısı, `boxd.it`) ya da film adı → film.
+/// Ad, Letterboxd aramasının ilk sonucudur. Bulunamazsa `Ok(None)`.
+pub async fn find_film(client: &reqwest::Client, query: &str) -> Result<Option<FilmRef>, String> {
+    let query = query.trim();
+    let as_url = if query.starts_with("http://") || query.starts_with("https://") {
+        url::Url::parse(query).ok()
+    } else {
+        url::Url::parse(&format!("https://{query}"))
+            .ok()
+            .filter(|_| query.contains('/') && !query.contains(' '))
+    };
+    let slug = match as_url.as_ref().and_then(|url| url.host_str()) {
+        Some("letterboxd.com" | "www.letterboxd.com") => {
+            let url = as_url.as_ref().map(|url| url.path()).unwrap_or("/");
+            Target::from_url(&format!("{LETTERBOXD}{url}"))
+                .and_then(|target| target.slug().map(str::to_string))
+        }
+        // Kısa bağlantı yalnızca bu alan adındaysa istenir; başka adreslere istek gitmez.
+        Some("boxd.it") => {
+            let url = as_url.as_ref().map(url::Url::as_str).unwrap_or_default();
+            resolve(client, url)
+                .await
+                .ok()
+                .and_then(|(target, _)| target.slug().map(str::to_string))
+        }
+        _ => return search_film(client, query).await,
+    };
+    let Some(slug) = slug else {
+        return Ok(None);
+    };
+    let url = film_page_url(&slug);
+    let page = get_page(client, &url).await?;
+    Ok(page.body.map(|html| FilmRef {
+        title: first_capture(&OG_TITLE_REGEX, &html)
+            .map(|title| unescape_html(&title))
+            .unwrap_or_else(|| slug.clone()),
+        slug,
+        url,
+    }))
+}
+
+async fn search_film(client: &reqwest::Client, query: &str) -> Result<Option<FilmRef>, String> {
+    let mut url = url::Url::parse(&format!("{LETTERBOXD}/s/search/films/")).expect("sabit adres");
+    url.path_segments_mut()
+        .expect("sabit adres")
+        .pop_if_empty()
+        .push(query)
+        .push("");
+    let page = get_page(client, url.as_str()).await?;
+    Ok(page.body.as_deref().and_then(parse_search))
+}
+
+fn parse_search(html: &str) -> Option<FilmRef> {
+    let caps = SEARCH_RESULT_REGEX.captures(html)?;
+    let slug = caps[2].to_string();
+    Some(FilmRef {
+        title: unescape_html(&caps[1]),
+        url: film_page_url(&slug),
+        slug,
+    })
+}
+
+/// Bir hesabın filmle ilgili kaydı: puan (0,5–5) ve kalp.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Viewing {
+    pub rating: Option<f64>,
+    pub liked: bool,
+}
+
+/// `/{kullanıcı}/film/{slug}/`: hesap filmi izlediyse sayfa açılır, izlemediyse 404 döner.
+/// Sayfada kayıt (JSON-LD `Review`) yoksa izlendi sayılır, puan ve kalp boş kalır.
+pub async fn viewing(
+    client: &reqwest::Client,
+    user: &str,
+    slug: &str,
+) -> Result<Option<Viewing>, DiaryError> {
+    let url = format!("{LETTERBOXD}/{user}/film/{slug}/");
+    let page = get_page(client, &url).await.map_err(DiaryError::Failed)?;
+    match (page.status, page.body) {
+        (_, Some(html)) => Ok(Some(parse_viewing(&html, user, slug))),
+        (404, None) => Ok(None),
+        (403 | 429 | 503, None) => Err(DiaryError::Throttled),
+        (status, None) => Err(DiaryError::Failed(format!(
+            "Letterboxd kaydı {status} döndü: {url}"
+        ))),
+    }
+}
+
+fn parse_viewing(html: &str, user: &str, slug: &str) -> Viewing {
+    let target = Target::Review {
+        user: user.to_string(),
+        slug: slug.to_string(),
+        entry: None,
+    };
+    parse_review(html, &target).map_or(
+        Viewing {
+            rating: None,
+            liked: false,
+        },
+        |review| Viewing {
+            rating: review.rating,
+            liked: review.liked,
+        },
+    )
+}
+
 fn parse_diary(xml: &str) -> Vec<DiaryEntry> {
     RSS_ITEM_REGEX
         .captures_iter(xml)
@@ -2359,6 +2482,36 @@ mod tests {
         assert_eq!(labels, vec!["Letterboxd", "Fragman", "IMDb", "TMDB"]);
         // IMDb ve TMDB logoları Letterboxd sprite'ında yok: yalnızca yazı.
         assert_eq!(button_icons(&card), vec!["letterboxd", "lb_play", "", ""]);
+    }
+
+    #[test]
+    fn who_watched_reads_viewing_and_search_result() {
+        assert_eq!(
+            parse_viewing(REVIEW_HTML, "hollieamanda", "parasite-2019"),
+            Viewing {
+                rating: Some(4.5),
+                liked: true
+            }
+        );
+        // Kayıtsız izleme: sayfa açılır ama puan ve kalp yoktur.
+        assert_eq!(
+            parse_viewing("<html></html>", "ana", "x"),
+            Viewing {
+                rating: None,
+                liked: false
+            }
+        );
+        let html = r#"<div data-item-name="Am&#233;lie (2001)" data-item-slug="amelie" data-x="1"></div>
+            <div data-item-name="Other" data-item-slug="other"></div>"#;
+        assert_eq!(
+            parse_search(html),
+            Some(FilmRef {
+                slug: "amelie".into(),
+                title: "Amélie (2001)".into(),
+                url: "https://letterboxd.com/film/amelie/".into(),
+            })
+        );
+        assert_eq!(parse_search("<html></html>"), None);
     }
 
     #[test]
