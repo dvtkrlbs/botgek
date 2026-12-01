@@ -1899,7 +1899,9 @@ pub struct Viewing {
 }
 
 /// `/{kullanıcı}/film/{slug}/`: hesap filmi izlediyse sayfa açılır, izlemediyse 404 döner.
-/// Sayfada kayıt (JSON-LD `Review`) yoksa izlendi sayılır, puan ve kalp boş kalır.
+/// Bu sayfa birden çok kayıtta en eskisini gösterir; son puan ve kalp için izleyenlerin günlük
+/// sayfası da okunur. Günlük boşsa ya da okunamazsa ana sayfadaki kayda düşülür; kayıt yoksa
+/// (yalnızca izlendi işareti) puan ve kalp boş kalır.
 pub async fn viewing(
     client: &reqwest::Client,
     user: &str,
@@ -1907,14 +1909,45 @@ pub async fn viewing(
 ) -> Result<Option<Viewing>, DiaryError> {
     let url = format!("{LETTERBOXD}/{user}/film/{slug}/");
     let page = get_page(client, &url).await.map_err(DiaryError::Failed)?;
-    match (page.status, page.body) {
-        (_, Some(html)) => Ok(Some(parse_viewing(&html, user, slug))),
-        (404, None) => Ok(None),
-        (403 | 429 | 503, None) => Err(DiaryError::Throttled),
-        (status, None) => Err(DiaryError::Failed(format!(
-            "Letterboxd kaydı {status} döndü: {url}"
-        ))),
-    }
+    let html = match (page.status, page.body) {
+        (_, Some(html)) => html,
+        (404, None) => return Ok(None),
+        (403 | 429 | 503, None) => return Err(DiaryError::Throttled),
+        (status, None) => {
+            return Err(DiaryError::Failed(format!(
+                "Letterboxd kaydı {status} döndü: {url}"
+            )));
+        }
+    };
+    let latest = match get_page(client, &format!("{url}diary/")).await {
+        Ok(Page {
+            body: Some(diary), ..
+        }) => latest_diary_viewing(&diary),
+        Ok(Page { status, .. }) => {
+            debug!("Letterboxd günlüğü {status} döndü ({user}, {slug})");
+            None
+        }
+        Err(error) => {
+            debug!("Letterboxd günlüğü okunamadı: {error}");
+            None
+        }
+    };
+    Ok(Some(
+        latest.unwrap_or_else(|| parse_viewing(&html, user, slug)),
+    ))
+}
+
+/// Filmin günlük sayfası kayıtları yeniden eskiye sıralar: ilk satır son puan ve kalptir.
+fn latest_diary_viewing(html: &str) -> Option<Viewing> {
+    let row = &html[html.find("diary-entry-row")?..];
+    let row = &row[..row.find("</tr>").unwrap_or(row.len())];
+    Some(Viewing {
+        rating: first_capture(&PROFILE_RATED_REGEX, row)
+            .and_then(|halves| halves.parse::<u8>().ok())
+            .filter(|halves| (1..=10).contains(halves))
+            .map(|halves| f64::from(halves) / 2.0),
+        liked: row.contains("icon-liked"),
+    })
 }
 
 fn parse_viewing(html: &str, user: &str, slug: &str) -> Viewing {
@@ -2696,6 +2729,37 @@ mod tests {
             empty["components"][0]["components"][2]["content"],
             "-# Takip edilen 3 hesaptan kimse izlemedi"
         );
+    }
+
+    #[test]
+    fn latest_diary_entry_gives_the_current_rating() {
+        // Gerçek günlük sayfasından kısaltıldı: yeni kayıt 5 yıldız + kalp, eskisi 4 yıldız.
+        let html = r#"<table><tr class="diary-entry-row viewing-poster-container" data-viewing-id="1">
+            <td class="col-rating"><div class="hide-for-owner"><span class="rating rated-10"> ★★★★★ </span></div></td>
+            <td class="col-like"><span class="has-icon icon-16 icon-like"></span>
+            <span class="has-icon icon-16 icon-liked hide-for-owner"></span></td></tr>
+            <tr class="diary-entry-row viewing-poster-container" data-viewing-id="2">
+            <td class="col-rating"><span class="rating rated-8"> ★★★★ </span></td>
+            <td class="col-like"><span class="has-icon icon-16 icon-like"></span></td></tr></table>"#;
+        assert_eq!(
+            latest_diary_viewing(html),
+            Some(Viewing {
+                rating: Some(5.0),
+                liked: true
+            })
+        );
+        // Puansız ve kalpsiz son kayıt, eskilerin puanını almaz.
+        let unrated = html
+            .replacen("rated-10", "", 1)
+            .replacen("icon-liked", "", 1);
+        assert_eq!(
+            latest_diary_viewing(&unrated),
+            Some(Viewing {
+                rating: None,
+                liked: false
+            })
+        );
+        assert_eq!(latest_diary_viewing("<table></table>"), None);
     }
 
     #[test]

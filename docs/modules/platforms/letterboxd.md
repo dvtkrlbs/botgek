@@ -75,8 +75,10 @@ yaklaşık 20-30 sn).
   Başka alan adına istek gitmez.
 - Bot genelinde aynı anda tek sorgu çalışır (`WHO_WATCHED_LOCK`); 403/429/503'te sorgu kesilir, kalan
   hesaplar okunamadı sayılır. Ortak IP engellenirse önizleme ve takip akışı da durur.
-- İzleme: `/{kullanıcı}/film/{slug}/` 404 ise izlemedi; açılırsa `parse_review` puanı ve kalbi verir
-  (`viewing`). Kayıtsız izlemede ikisi boş kalır. Okunamayan hesaplar sayılıp ayrıca belirtilir.
+- İzleme: `/{kullanıcı}/film/{slug}/` 404 ise izlemedi. Bu sayfa birden çok kayıtta en eskisini gösterir;
+  bu yüzden izleyenler için `/{kullanıcı}/film/{slug}/diary/` da okunur ve yeniden eskiye sıralı ilk satır
+  son puanı ve kalbi verir (`latest_diary_viewing`). Günlük boşsa ana sayfadaki kayıt (`parse_review`) kullanılır;
+  kayıtsız izlemede ikisi boş kalır. İzleyen başına iki, izlemeyen başına bir istek gider. Okunamayan hesaplar sayılıp ayrıca belirtilir.
 - Yanıt Components V2 kartıdır (`who_watched_card`, yeşil vurgu): başlık + yıl ve
   yıldızlı sunucu ortalaması posterle yan yana; ayraçtan sonra kayda bağlı kullanıcı adları, kart yıldızları
   ve kalp. Ertelenen yanıt V2 kartla düzenlenir. Metin toplamı 3800 karakteri aşacaksa liste
