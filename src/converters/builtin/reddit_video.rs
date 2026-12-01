@@ -52,11 +52,21 @@ const MERGE_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 static MERGE_SLOTS: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
 
-/// `v.redd.it/{id}/...` bağlantısından video kimliğini çıkarır (`4ilyyn689buh1` gibi).
+/// `v.redd.it/{id}/...` bağlantısından video kimliğini çıkarır (`4ilyyn689buh1` gibi). Yorumlara
+/// gömülü videolar `v.redd.it/link/{gönderi}/asset/{id}/...` altında durur; kimlik o zaman bu
+/// yolun tamamıdır, master playlist de aynı klasörde bulunur.
 fn video_id_from_url(url: &str) -> Option<String> {
     let rest = url.split("v.redd.it/").nth(1)?;
-    let id = rest.split(['/', '?', '#']).next()?;
-    (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())).then(|| id.to_string())
+    let path = rest.split(['?', '#']).next()?;
+    let segments: Vec<&str> = path.split('/').collect();
+    let id_len = match segments.as_slice() {
+        ["link", _, "asset", _, ..] => 4,
+        _ => 1,
+    };
+    let id = segments.get(..id_len)?;
+    id.iter()
+        .all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric()))
+        .then(|| id.join("/"))
 }
 
 /// Video kimliğinden HLS master playlist bağlantısını üretir.
@@ -1009,6 +1019,12 @@ CMAF_720.m3u8"#;
         assert_eq!(
             video_id_from_url("https://v.redd.it/abc123/DASH_480.mp4").as_deref(),
             Some("abc123")
+        );
+        assert_eq!(
+            video_id_from_url("https://v.redd.it/link/1y6quwt/asset/hnvft7osm54i1/CMAF_720.mp4")
+                .as_deref(),
+            Some("link/1y6quwt/asset/hnvft7osm54i1"),
+            "yorum videosu"
         );
         assert_eq!(video_id_from_url("https://example.com/x/y.mp4"), None);
         assert_eq!(video_id_from_url("https://v.redd.it/"), None);

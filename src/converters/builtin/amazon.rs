@@ -236,7 +236,9 @@ fn parse_product(markdown: &str, source_url: &str) -> Option<Product> {
         deal: price_block
             .iter()
             .find_map(|l| DEAL.captures(l))
-            .map(|c| clean_text(&c[1])),
+            .map(|c| clean_text(&c[1]))
+            // Fırsat adı yoksa şablonun önünde yalnız etiket kalır ("Kalan süre:").
+            .filter(|deal| !deal.ends_with(':')),
         savings: price_line
             .and_then(|l| SAVINGS.captures(l))
             .map(|c| format!("−%{}", &c[1])),
@@ -661,6 +663,9 @@ title: Lenovo IdeaPad Slim 3 Intel Core 5 320 16GB 512GB SSD 15.3&quot; WUXGA Fr
         assert_eq!(p.rating.as_deref(), Some("5,0"));
         assert_eq!(p.reviews.as_deref(), Some("2"));
         assert_eq!(p.deal.as_deref(), Some("365 günün en düşük fiyatı"));
+        let unnamed = md.replace("365 günün en düşük fiyatı NO", "Kalan süre: NO");
+        let p2 = parse_product(&unnamed, "https://amzn.eu/d/x").unwrap();
+        assert_eq!(p2.deal, None, "adsız geri sayım etiketi rozet sayılmamalı");
         assert_eq!(p.price_now.as_deref(), Some("38.999,00 TL"));
         assert_eq!(p.price_was.as_deref(), Some("39.999,00 TL"));
         assert_eq!(p.savings.as_deref(), Some("−%3"));

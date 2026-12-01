@@ -57,6 +57,16 @@ static COMMENT_ID_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 static BLANK_LINES_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\n(?:[ \t]*\n){2,}").expect("geçerli boş satır regex"));
 
+/// Reddit etiketindeki özel emoji kodu (`:br1:`, `:discussion:`).
+static FLAIR_EMOJI_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r":[A-Za-z0-9_-]+:").expect("geçerli etiket emoji regex"));
+
+/// Yorum metnindeki gömülü medya yer tutucusu: `![video](hnvft7osm54i1)`, `![gif](giphy|id)`.
+/// Kimlik bir adres değildir, Discord'da ham metin olarak görünürdü; medya karta ayrıca konur.
+static INLINE_MEDIA_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"!\[(?:img|video|gif)\]\([^)\s/:]+\)").expect("geçerli gömülü medya regex")
+});
+
 /// Gönderi/yorum metnini Discord'da Reddit'teki gibi görünecek hâle getirir.
 fn reddit_text(text: &str) -> String {
     BLANK_LINES_REGEX
@@ -288,6 +298,8 @@ fn gql_comment(comment: &reddit_gql::Comment) -> RedditPost {
         body: Some(comment.body.clone()),
         score: comment.score,
         permalink: comment.permalink.clone(),
+        created_utc: comment.created_at.map(|t| t as f64),
+        inline_media: comment.media.clone(),
         ..Default::default()
     }
 }
@@ -463,7 +475,10 @@ fn comment_post(comment: &RedditPost) -> Option<BuiltinPost> {
         .map(str::trim)
         .filter(|body| !body.is_empty() && *body != "[removed]" && *body != "[deleted]")?;
     let mut card = reddit_to_post(comment, comment);
-    card.text = reddit_text(body);
+    card.text = reddit_text(&INLINE_MEDIA_REGEX.replace_all(body, ""));
+    if card.media.is_empty() {
+        card.media = comment.inline_media.clone();
+    }
     Some(card)
 }
 
@@ -659,10 +674,13 @@ fn reddit_extra_label(post: &RedditPost) -> Option<String> {
     if let Some(subreddit) = post.subreddit_name_prefixed.as_deref() {
         parts.push(subreddit.to_string());
     }
-    if let Some(flair) = post.link_flair_text.as_deref()
-        && !flair.trim().is_empty()
-    {
-        parts.push(flair.trim().to_string());
+    // Etiket emojileri metinde `:kod:` olarak gelir; Discord bunları çizemez, ham kalırdı.
+    if let Some(flair) = post.link_flair_text.as_deref() {
+        let flair = FLAIR_EMOJI_REGEX.replace_all(flair, " ");
+        let flair = flair.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !flair.is_empty() {
+            parts.push(flair);
+        }
     }
     if parts.is_empty() {
         None
@@ -1060,6 +1078,9 @@ struct RedditPost {
     preview: Option<RedditPreview>,
     crosspost_parent_list: Option<Vec<RedditPost>>,
     replies: Option<RedditReplies>,
+    /// Yorum metnine gömülü medya (GraphQL `richtextMedia`); JSON'da yoktur.
+    #[serde(skip)]
+    inline_media: Vec<Media>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1649,6 +1670,43 @@ mod tests {
             "https://www.reddit.com/r/original/comments/parent1/asil/"
         );
         assert_eq!(post.media[0].url, "https://i.redd.it/asil.jpg");
+    }
+
+    #[test]
+    fn flair_emoji_codes_are_dropped() {
+        let label = |flair: &str| {
+            reddit_extra_label(&RedditPost {
+                subreddit_name_prefixed: Some("r/FortniteBR".into()),
+                link_flair_text: Some(flair.into()),
+                ..Default::default()
+            })
+        };
+        assert_eq!(
+            label(":br1::br2::br3::br4: DISCUSSION").as_deref(),
+            Some("r/FortniteBR • DISCUSSION")
+        );
+        assert_eq!(label(":discussion:").as_deref(), Some("r/FortniteBR"));
+    }
+
+    #[test]
+    fn comment_inline_media_replaces_placeholder() {
+        let comment = RedditPost {
+            body: Some("![video](hnvft7osm54i1)\n\nbe bolder ![gif](giphy|3oEj) OP".into()),
+            author: Some("yazar".into()),
+            inline_media: vec![Media {
+                alt: None,
+                kind: MediaKind::Video,
+                url: "https://v.redd.it/link/p/asset/v/CMAF_720.mp4".into(),
+                poster: None,
+                width: None,
+                height: None,
+                duration: None,
+            }],
+            ..Default::default()
+        };
+        let card = comment_post(&comment).unwrap();
+        assert_eq!(card.text, "be bolder  OP");
+        assert_eq!(card.media.len(), 1);
     }
 
     #[test]

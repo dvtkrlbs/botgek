@@ -9,7 +9,7 @@
 
 use tracing::debug;
 
-use super::{REQUEST_TIMEOUT, read_limited_text};
+use super::{Media, MediaKind, REQUEST_TIMEOUT, parse_timestamp, read_limited_text};
 
 /// Reddit Android uygulamasının GraphQL ucu.
 const GQL_URL: &str = "https://gql-fed.reddit.com/";
@@ -31,6 +31,10 @@ pub(super) struct Comment {
     pub parent_id: Option<String>,
     pub score: Option<i64>,
     pub permalink: Option<String>,
+    /// Unix zamanı (`createdAt`).
+    pub created_at: Option<i64>,
+    /// Metne gömülü medya (`content.richtextMedia`): video ve görsel/GIF.
+    pub media: Vec<Media>,
 }
 
 /// Gönderinin yorumlarını getirir; `focused` verilirse o yorumun dalı (kök yorumdan itibaren
@@ -156,9 +160,57 @@ fn parse_comments(json: &serde_json::Value) -> Vec<Comment> {
                     .get("permalink")
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_string),
+                created_at: node
+                    .get("createdAt")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(parse_timestamp),
+                media: node
+                    .pointer("/content/richtextMedia")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|assets| assets.iter().filter_map(rich_media).collect())
+                    .unwrap_or_default(),
             })
         })
         .collect()
+}
+
+/// `richtextMedia` öğesini karta konacak medyaya çevirir; tanınmayan tür atlanır.
+///
+/// Video (`VideoAsset`) yalnızca HLS/DASH listesi verir. Liste klasöründeki sessiz `CMAF_{h}.mp4`
+/// kartta oynar; gönderimde [`super::reddit_video`] aynı klasörün listesinden sesli MP4 üretir.
+fn rich_media(asset: &serde_json::Value) -> Option<Media> {
+    let text = |key: &str| asset.get(key).and_then(serde_json::Value::as_str);
+    let size = |key: &str| {
+        asset
+            .get(key)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+    };
+    let (width, height) = (size("width"), size("height"));
+    let (kind, url) = match text("__typename")? {
+        "VideoAsset" => {
+            let playlist = text("hlsUrl")?;
+            let folder = &playlist[..playlist.find("/HLSPlaylist")? + 1];
+            // Reddit varyantları kısa kenara göre adlandırır (720×786 → CMAF_720).
+            let short = width?.min(height?);
+            let rung = [1080, 720, 480, 360, 270, 220]
+                .into_iter()
+                .find(|rung| *rung <= short)
+                .unwrap_or(220);
+            (MediaKind::Video, format!("{folder}CMAF_{rung}.mp4"))
+        }
+        "ImageAsset" => (MediaKind::Image, text("url")?.to_string()),
+        _ => return None,
+    };
+    url.starts_with("https://").then_some(Media {
+        alt: None,
+        kind,
+        url,
+        poster: None,
+        width,
+        height,
+        duration: None,
+    })
 }
 
 #[cfg(test)]
@@ -198,7 +250,14 @@ mod tests {
                     "__typename": "Comment", "id": "t1_aaa",
                     "authorInfo": { "name": "yazar" }, "score": 5,
                     "permalink": "/r/x/comments/p/_/aaa/",
-                    "content": { "markdown": "  metin  " } } },
+                    "createdAt": "2026-11-27T13:10:26.276000+0000",
+                    "content": { "markdown": "  metin  ", "richtextMedia": [
+                        { "__typename": "VideoAsset", "width": 720, "height": 786,
+                          "hlsUrl": "https://v.redd.it/link/p/asset/v1/HLSPlaylist.m3u8?a=imza" },
+                        { "__typename": "ImageAsset", "width": 200, "height": 200,
+                          "url": "https://external-preview.redd.it/g.gif?s=1" },
+                        { "__typename": "Bilinmeyen", "url": "https://x" }
+                    ] } } },
                 { "depth": 1, "parentId": "t1_aaa", "node": {
                     "__typename": "Comment", "id": "t1_ddd",
                     "authorInfo": { "name": "yanitci" },
@@ -227,6 +286,27 @@ mod tests {
                     parent_id: None,
                     score: Some(5),
                     permalink: Some("/r/x/comments/p/_/aaa/".to_string()),
+                    created_at: Some(1_795_785_026),
+                    media: vec![
+                        Media {
+                            alt: None,
+                            kind: MediaKind::Video,
+                            url: "https://v.redd.it/link/p/asset/v1/CMAF_720.mp4".to_string(),
+                            poster: None,
+                            width: Some(720),
+                            height: Some(786),
+                            duration: None,
+                        },
+                        Media {
+                            alt: None,
+                            kind: MediaKind::Image,
+                            url: "https://external-preview.redd.it/g.gif?s=1".to_string(),
+                            poster: None,
+                            width: Some(200),
+                            height: Some(200),
+                            duration: None,
+                        },
+                    ],
                 },
                 Comment {
                     id: "ddd".to_string(),
@@ -235,6 +315,8 @@ mod tests {
                     parent_id: Some("aaa".to_string()),
                     score: None,
                     permalink: None,
+                    created_at: None,
+                    media: Vec::new(),
                 },
             ]
         );
@@ -252,3 +334,4 @@ mod tests {
         }
     }
 }
+

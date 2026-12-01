@@ -29,6 +29,13 @@ pub fn normalize_language(language: Option<&str>) -> Option<String> {
     {
         return None;
     }
+    // Eski ISO 639 kodları (X Endonezce için hâlâ `in` döndürüyor).
+    let primary = match primary.as_str() {
+        "in" => "id".to_string(),
+        "iw" => "he".to_string(),
+        "ji" => "yi".to_string(),
+        _ => primary,
+    };
     Some(primary)
 }
 
@@ -191,6 +198,8 @@ mod tests {
         assert_eq!(normalize_language(Some("TR")).as_deref(), Some("tr"));
         assert_eq!(normalize_language(Some("de-DE")).as_deref(), Some("de"));
         assert_eq!(normalize_language(Some("en_US")).as_deref(), Some("en"));
+        assert_eq!(normalize_language(Some("in")).as_deref(), Some("id"));
+        assert_eq!(translated_from_note(Some("in")), "Endonezce'den çevrildi");
         assert_eq!(normalize_language(Some("  fr  ")).as_deref(), Some("fr"));
         assert_eq!(normalize_language(Some("ja")).as_deref(), Some("ja"));
     }
