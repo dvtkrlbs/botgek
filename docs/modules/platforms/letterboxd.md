@@ -70,8 +70,11 @@ takip ettiği hesaplardan (`store::letterboxd_guild_users`) filmi kimlerin izled
 ve ortalamayı tek mesajda yazar. Önbellek yoktur; her sorguda hesap başına bir istek gider (50 hesapta
 yaklaşık 20-30 sn).
 
-- Film: `letterboxd.com` / `boxd.it` bağlantısından slug, değilse `/s/search/films/{ad}/` ilk sonucu
-  (`find_film`). Başka alan adına istek gitmez.
+- Film: bağlantı önizleme ayrıştırıcısıyla (`parse_message`) kanonik biçime getirilir (sondaki `/`, `www`,
+  alt sayfa); `boxd.it` çözülür. Bağlantı değilse `/s/search/films/{ad}/` ilk sonucu alınır (`find_film`).
+  Başka alan adına istek gitmez.
+- Bot genelinde aynı anda tek sorgu çalışır (`WHO_WATCHED_LOCK`); 403/429/503'te sorgu kesilir, kalan
+  hesaplar okunamadı sayılır. Ortak IP engellenirse önizleme ve takip akışı da durur.
 - İzleme: `/{kullanıcı}/film/{slug}/` 404 ise izlemedi; açılırsa `parse_review` puanı ve kalbi verir
   (`viewing`). Kayıtsız izlemede ikisi boş kalır. Okunamayan hesaplar sayılıp ayrıca belirtilir.
 - Yıldızlar düz metindir (`★★★★½`): özel emoji etiketleri uzun listede 2000 karakter sınırını aşar.

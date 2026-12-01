@@ -25,6 +25,9 @@ pub const WHO_WATCHED_COMMAND: &str = "kimizledi";
 const FILM_OPTION: &str = "film";
 /// Discord mesaj sınırının (2000) altında kalır; taşan satırlar "ve N kişi daha" olur.
 const WHO_WATCHED_LIMIT: usize = 1_900;
+/// Bot genelinde aynı anda tek sorgu: herkese açık komut Letterboxd'a istek patlaması
+/// yaratıp ortak IP'yi (önizleme ve takip akışı dâhil) engelletmesin.
+static WHO_WATCHED_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const FOLLOW: &str = "takip";
 const UNFOLLOW: &str = "bırak";
 const LIST: &str = "liste";
@@ -200,10 +203,17 @@ async fn who_watched(
             Ok(Some(film)) => {
                 let mut watched = Vec::new();
                 let mut failed = 0;
-                for user in &users {
+                let _turn = WHO_WATCHED_LOCK.lock().await;
+                for (index, user) in users.iter().enumerate() {
                     match letterboxd::viewing(http_client, user, &film.slug).await {
                         Ok(Some(viewing)) => watched.push((user.clone(), viewing)),
                         Ok(None) => {}
+                        // Hız sınırında kalanlar istenmez; okunamadı sayılır.
+                        Err(DiaryError::Throttled) => {
+                            warn!("Letterboxd hız sınırı: /kimizledi yarıda kesildi");
+                            failed += users.len() - index;
+                            break;
+                        }
                         Err(err) => {
                             debug!(
                                 "Letterboxd kaydı okunamadı ({user}, {}): {err:?}",
@@ -268,7 +278,8 @@ fn who_watched_text(
         let mut line = format!("\n{}. `{user}`", index + 1);
         if let Some(rating) = viewing.rating {
             line.push(' ');
-            line.push_str(&star_text(rating));
+            // Düz yıldızlar: özel emoji etiketleri uzun listede mesaj sınırını aşar.
+            line.push_str(&letterboxd::star_glyphs(rating, "★", "½"));
         }
         if viewing.liked {
             line.push_str(" ♥");
@@ -279,16 +290,6 @@ fn who_watched_text(
             break;
         }
         out.push_str(&line);
-    }
-    out
-}
-
-/// Kısa düz yıldızlar (`★★★★½`): özel emoji etiketleri 50 satırda mesaj sınırını aşar.
-fn star_text(rating: f64) -> String {
-    let halves = (rating * 2.0).round().clamp(1.0, 10.0) as usize;
-    let mut out = "★".repeat(halves / 2);
-    if halves % 2 == 1 {
-        out.push('½');
     }
     out
 }

@@ -26,7 +26,7 @@ use tracing::debug;
 
 use super::render::{escape_markdown, format_count};
 use super::{Author, BuiltinPost, CustomCard, REQUEST_TIMEOUT, USER_AGENT, unescape_html};
-use crate::converters::parser::{ParsedPost, Platform, letterboxd_profile_user};
+use crate::converters::parser::{ParsedPost, Platform, letterboxd_profile_user, parse_message};
 use crate::utils::truncate_chars;
 
 const LETTERBOXD: &str = "https://letterboxd.com";
@@ -1075,10 +1075,15 @@ fn profile_recent(html: &str) -> Vec<ProfileActivity> {
 /// Puanı Letterboxd'un yeşil yıldızlarıyla yazar: en yakın yarım yıldıza yuvarlanır
 /// (`★★★★½` → dört yıldız ve `½` emojisi).
 fn stars(rating: f64) -> String {
+    star_glyphs(rating, &EMOJI_STAR.tag(), &EMOJI_HALF.tag())
+}
+
+/// Puanı en yakın yarım yıldıza yuvarlayıp verilen tam ve yarım yıldız simgeleriyle yazar.
+pub(crate) fn star_glyphs(rating: f64, full: &str, half: &str) -> String {
     let halves = (rating * 2.0).round().clamp(1.0, 10.0) as usize;
-    let mut out = EMOJI_STAR.tag().repeat(halves / 2);
+    let mut out = full.repeat(halves / 2);
     if halves % 2 == 1 {
-        out.push_str(&EMOJI_HALF.tag());
+        out.push_str(half);
     }
     out
 }
@@ -1802,41 +1807,50 @@ pub struct FilmRef {
 /// Ad, Letterboxd aramasının ilk sonucudur. Bulunamazsa `Ok(None)`.
 pub async fn find_film(client: &reqwest::Client, query: &str) -> Result<Option<FilmRef>, String> {
     let query = query.trim();
-    let as_url = if query.starts_with("http://") || query.starts_with("https://") {
-        url::Url::parse(query).ok()
-    } else {
-        url::Url::parse(&format!("https://{query}"))
-            .ok()
-            .filter(|_| query.contains('/') && !query.contains(' '))
-    };
-    let slug = match as_url.as_ref().and_then(|url| url.host_str()) {
-        Some("letterboxd.com" | "www.letterboxd.com") => {
-            let url = as_url.as_ref().map(|url| url.path()).unwrap_or("/");
-            Target::from_url(&format!("{LETTERBOXD}{url}"))
-                .and_then(|target| target.slug().map(str::to_string))
-        }
-        // Kısa bağlantı yalnızca bu alan adındaysa istenir; başka adreslere istek gitmez.
-        Some("boxd.it") => {
-            let url = as_url.as_ref().map(url::Url::as_str).unwrap_or_default();
-            resolve(client, url)
-                .await
-                .ok()
-                .and_then(|(target, _)| target.slug().map(str::to_string))
-        }
-        _ => return search_film(client, query).await,
+    let slug = match film_link(query) {
+        // Film olmayan bağlantı (liste, başka site) aranmaz: rastgele bir film dönerdi.
+        None if looks_like_link(query) => return Ok(None),
+        None => return search_film(client, query).await,
+        Some(link) => match Target::from_url(&link) {
+            Some(target) => target.slug().map(str::to_string),
+            // Kanonik olmayan tek bağlantı `boxd.it` kısa linkidir: varılan adres hedefi verir.
+            None => Target::from_url(&get_page(client, &link).await?.url)
+                .and_then(|target| target.slug().map(str::to_string)),
+        },
     };
     let Some(slug) = slug else {
         return Ok(None);
     };
     let url = film_page_url(&slug);
-    let page = get_page(client, &url).await?;
-    Ok(page.body.map(|html| FilmRef {
+    let html = found_body(get_page(client, &url).await?)?;
+    Ok(html.map(|html| FilmRef {
         title: first_capture(&OG_TITLE_REGEX, &html)
             .map(|title| unescape_html(&title))
             .unwrap_or_else(|| slug.clone()),
         slug,
         url,
     }))
+}
+
+fn looks_like_link(query: &str) -> bool {
+    let lower = query.to_ascii_lowercase();
+    lower.contains("://")
+        || ["letterboxd.com/", "www.letterboxd.com/", "boxd.it/"]
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
+}
+
+/// Girdideki Letterboxd bağlantısı, önizleme ayrıştırıcısının kanonik biçiminde (sondaki `/`,
+/// `www`, alt sayfa ve sorgu dizgesi düzeltilmiş; ya da `boxd.it`). Bağlantı değilse `None`.
+fn film_link(query: &str) -> Option<String> {
+    let text = if query.contains("://") {
+        query.to_string()
+    } else {
+        format!("https://{query}")
+    };
+    parse_message(&text)
+        .filter(|post| post.platform == Platform::Letterboxd)
+        .map(|post| post.original_url)
 }
 
 async fn search_film(client: &reqwest::Client, query: &str) -> Result<Option<FilmRef>, String> {
@@ -1846,8 +1860,17 @@ async fn search_film(client: &reqwest::Client, query: &str) -> Result<Option<Fil
         .pop_if_empty()
         .push(query)
         .push("");
-    let page = get_page(client, url.as_str()).await?;
-    Ok(page.body.as_deref().and_then(parse_search))
+    let html = found_body(get_page(client, url.as_str()).await?)?;
+    Ok(html.as_deref().and_then(parse_search))
+}
+
+/// 404 "yok" demektir; diğer hata durumları (engel, hız sınırı) `Err`: "bulunamadı" yazılmasın.
+fn found_body(page: Page) -> Result<Option<String>, String> {
+    match (page.status, page.body) {
+        (_, Some(body)) => Ok(Some(body)),
+        (404, None) => Ok(None),
+        (status, None) => Err(format!("Letterboxd sayfası {status} döndü: {}", page.url)),
+    }
 }
 
 fn parse_search(html: &str) -> Option<FilmRef> {
@@ -2512,6 +2535,30 @@ mod tests {
             })
         );
         assert_eq!(parse_search("<html></html>"), None);
+
+        // Elle yazılan bağlantılar da kanonik biçime gelir.
+        for link in [
+            "https://letterboxd.com/film/parasite-2019",
+            "letterboxd.com/film/parasite-2019",
+            "https://www.letterboxd.com/film/parasite-2019/reviews/?x=1",
+        ] {
+            assert_eq!(
+                film_link(link).and_then(|url| Target::from_url(&url)),
+                Some(Target::Film {
+                    slug: "parasite-2019".into()
+                }),
+                "{link}"
+            );
+        }
+        assert_eq!(
+            film_link("boxd.it/2bg8").as_deref(),
+            Some("https://boxd.it/2bg8")
+        );
+        assert_eq!(film_link("Face/Off"), None);
+        assert_eq!(film_link("the godfather"), None);
+        assert!(looks_like_link("https://letterboxd.com/ana/list/x/"));
+        assert!(looks_like_link("letterboxd.com/ana/list/x/"));
+        assert!(!looks_like_link("Face/Off"));
     }
 
     #[test]
