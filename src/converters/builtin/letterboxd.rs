@@ -1923,6 +1923,11 @@ pub async fn viewing(
         Ok(Page {
             body: Some(diary), ..
         }) => latest_diary_viewing(&diary),
+        // Hız sınırında eski kayda düşmek eski puanı güncel gibi gösterirdi.
+        Ok(Page {
+            status: 403 | 429 | 503,
+            ..
+        }) => return Err(DiaryError::Throttled),
         Ok(Page { status, .. }) => {
             debug!("Letterboxd günlüğü {status} döndü ({user}, {slug})");
             None
@@ -1937,16 +1942,23 @@ pub async fn viewing(
     ))
 }
 
-/// Filmin günlük sayfası kayıtları yeniden eskiye sıralar: ilk satır son puan ve kalptir.
+/// Filmin günlük sayfası kayıtları yeniden eskiye sıralar. Puan, puanlı en yeni kayıttandır:
+/// puansız yeniden izleme kullanıcının filme verdiği puanı silmez. Kalp kayda özgüdür, en yeni
+/// kayıttan okunur. Kayıt yoksa `None`.
 fn latest_diary_viewing(html: &str) -> Option<Viewing> {
-    let row = &html[html.find("diary-entry-row")?..];
-    let row = &row[..row.find("</tr>").unwrap_or(row.len())];
+    let rows: Vec<&str> = html
+        .split("diary-entry-row")
+        .skip(1)
+        .map(|row| &row[..row.find("</tr>").unwrap_or(row.len())])
+        .collect();
     Some(Viewing {
-        rating: first_capture(&PROFILE_RATED_REGEX, row)
-            .and_then(|halves| halves.parse::<u8>().ok())
-            .filter(|halves| (1..=10).contains(halves))
-            .map(|halves| f64::from(halves) / 2.0),
-        liked: row.contains("icon-liked"),
+        liked: rows.first()?.contains("icon-liked"),
+        rating: rows.iter().find_map(|row| {
+            first_capture(&PROFILE_RATED_REGEX, row)
+                .and_then(|halves| halves.parse::<u8>().ok())
+                .filter(|halves| (1..=10).contains(halves))
+                .map(|halves| f64::from(halves) / 2.0)
+        }),
     })
 }
 
@@ -2748,17 +2760,19 @@ mod tests {
                 liked: true
             })
         );
-        // Puansız ve kalpsiz son kayıt, eskilerin puanını almaz.
+        // Puansız ve kalpsiz yeniden izleme: puan bir önceki kayıttan, kalp yalnızca son kayıttan.
         let unrated = html
             .replacen("rated-10", "", 1)
             .replacen("icon-liked", "", 1);
         assert_eq!(
             latest_diary_viewing(&unrated),
             Some(Viewing {
-                rating: None,
+                rating: Some(4.0),
                 liked: false
             })
         );
+        let never_rated = unrated.replacen("rated-8", "", 1);
+        assert_eq!(latest_diary_viewing(&never_rated).unwrap().rating, None);
         assert_eq!(latest_diary_viewing("<table></table>"), None);
     }
 
