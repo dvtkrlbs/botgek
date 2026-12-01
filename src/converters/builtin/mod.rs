@@ -1856,14 +1856,14 @@ fn webhook_message_url(
     thread: Option<ChannelId>,
 ) -> String {
     let mut url = format!(
-        "{}/webhooks/{}/{}/messages/{}",
+        "{}/webhooks/{}/{}/messages/{}?with_components=true",
         raw::API_BASE,
         hook.id.get(),
         hook.token,
         message_id.get()
     );
     if let Some(thread) = thread {
-        url.push_str(&format!("?thread_id={}", thread.get()));
+        url.push_str(&format!("&thread_id={}", thread.get()));
     }
     url
 }

@@ -175,7 +175,8 @@ pub async fn get_channel_messages(
 /// Webhook çalıştırma adresi.
 ///
 /// `wait=true`: Discord oluşan mesajı yanıt olarak döner (mesaj kimliği silme kaydı için
-/// gerekir). `thread_id`: mesaj **alt başlığa** (veya forum gönderisine) gönderilir; Discord
+/// gerekir). `with_components=true`: Discord webhook mesajındaki bileşenleri ancak bununla dikkate
+/// alır. `thread_id`: mesaj **alt başlığa** (veya forum gönderisine) gönderilir; Discord
 /// alt başlıklarda webhook oluşturmayı desteklemediği için webhook üst kanalda tutulur ve
 /// hedef bu parametreyle belirtilir.
 pub fn execute_webhook_url(
@@ -185,13 +186,13 @@ pub fn execute_webhook_url(
 ) -> String {
     match thread_id {
         Some(thread) => format!(
-            "{API_BASE}/webhooks/{}/{}?wait=true&thread_id={}",
+            "{API_BASE}/webhooks/{}/{}?wait=true&with_components=true&thread_id={}",
             webhook_id.get(),
             token,
             thread.get()
         ),
         None => format!(
-            "{API_BASE}/webhooks/{}/{}?wait=true",
+            "{API_BASE}/webhooks/{}/{}?wait=true&with_components=true",
             webhook_id.get(),
             token
         ),
@@ -378,7 +379,7 @@ mod tests {
 
         let plain = execute_webhook_url(webhook, "tok", None);
         assert!(
-            plain.ends_with("/webhooks/42/tok?wait=true"),
+            plain.ends_with("/webhooks/42/tok?wait=true&with_components=true"),
             "adres: {plain}"
         );
         assert!(
@@ -389,7 +390,7 @@ mod tests {
         // Alt başlık/forum gönderisi: webhook üst kanalda, mesaj `thread_id` ile o gönderiye.
         let threaded = execute_webhook_url(webhook, "tok", Some(ChannelId::new(777)));
         assert!(
-            threaded.contains("?wait=true&thread_id=777"),
+            threaded.contains("?wait=true&with_components=true&thread_id=777"),
             "adres: {threaded}"
         );
     }
