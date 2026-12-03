@@ -53,6 +53,8 @@ gösterilebildiği için `Arc` değiştirilmez, görünürlük her gönderimde a
 Sıra, gerçek kodda ayrıntılı yorumlanmıştır. Özet:
 
 1. Taklit kimliği (`Impersonation`, webhook çözümü) ve kanalın NSFW durumu veri çekmeyle **paralel** çözülür.
+   Taklit avatarı mesajdaki sunucu üyesinin avatarından seçilir; yoksa global kullanıcı avatarına
+   dönülür. Sunucu kimliği/üye bilgisi yoksa da global avatar kullanılır; hareketli avatarlar korunur.
 2. Veri gelir. Medya planı (`render::plan_media`) ve indirmeler bütçeyle yürür (`render::resolve_media`).
 3. `v2::build_payload` Components V2 gövdesini kurar.
 4. Gönderim: taklit açıksa kullanıcının adı ve avatarıyla webhook (`execute_webhook`), değilse kanal mesajı

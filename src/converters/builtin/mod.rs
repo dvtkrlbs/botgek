@@ -869,7 +869,7 @@ pub struct Impersonation {
 
 impl Impersonation {
     /// Sunucu takma adı → global görünen ad → kullanıcı adı sırasıyla adı,
-    /// kullanıcının avatarını seçer.
+    /// sunucu avatarı → global avatar sırasıyla avatarı seçer.
     pub fn from_message(msg: &Message) -> Self {
         let author = &msg.author;
         let raw_name = msg
@@ -885,8 +885,17 @@ impl Impersonation {
             })
             .unwrap_or_else(|| author.name.clone());
 
-        let avatar = author
-            .avatar_url()
+        let avatar = msg
+            .guild_id
+            .zip(msg.member.as_ref().and_then(|member| member.avatar.as_ref()))
+            .map(|(guild_id, hash)| {
+                let extension = if hash.is_animated() { "gif" } else { "png" };
+                format!(
+                    "https://cdn.discordapp.com/guilds/{guild_id}/users/{}/avatars/{hash}.{extension}",
+                    author.id
+                )
+            })
+            .or_else(|| author.avatar_url())
             // Discord webhook avatarlarında png/webp güvenilir: webp bağlantısını png'ye çevir.
             .map(|url| url.replace(".webp", ".png"));
 
@@ -2282,6 +2291,61 @@ async fn finish(
 #[cfg(test)]
 mod message_tests {
     use super::*;
+
+    #[test]
+    fn impersonation_prefers_guild_avatar() {
+        let mut msg = Message::default();
+        msg.guild_id = Some(serenity::all::GuildId::new(42));
+        msg.author.id = UserId::new(7);
+        msg.author.avatar = Some("11111111111111111111111111111111".parse().unwrap());
+
+        for (hash, extension) in [
+            ("22222222222222222222222222222222", "png"),
+            ("a_22222222222222222222222222222222", "gif"),
+        ] {
+            msg.member = Some(
+                serde_json::from_value(serde_json::json!({
+                    "nick": "Sunucu adı",
+                    "roles": [],
+                    "avatar": hash
+                }))
+                .unwrap(),
+            );
+            let identity = Impersonation::from_message(&msg);
+            assert_eq!(identity.username, "Sunucu adı");
+            assert_eq!(
+                identity.avatar_url,
+                Some(format!(
+                    "https://cdn.discordapp.com/guilds/42/users/7/avatars/{hash}.{extension}"
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn impersonation_falls_back_to_global_avatar() {
+        let mut msg = Message::default();
+        msg.guild_id = Some(serenity::all::GuildId::new(42));
+        msg.author.id = UserId::new(7);
+        msg.author.avatar = Some("11111111111111111111111111111111".parse().unwrap());
+        let expected = Some(
+            "https://cdn.discordapp.com/avatars/7/11111111111111111111111111111111.png?size=1024"
+                .to_string(),
+        );
+        assert_eq!(Impersonation::from_message(&msg).avatar_url, expected);
+
+        msg.member =
+            Some(serde_json::from_value(serde_json::json!({"roles": [], "avatar": null})).unwrap());
+        assert_eq!(Impersonation::from_message(&msg).avatar_url, expected);
+
+        msg.member.as_mut().unwrap().avatar =
+            Some("22222222222222222222222222222222".parse().unwrap());
+        msg.guild_id = None;
+        assert_eq!(Impersonation::from_message(&msg).avatar_url, expected);
+
+        msg.author.avatar = None;
+        assert_eq!(Impersonation::from_message(&msg).avatar_url, None);
+    }
 
     #[test]
     fn card_is_edited_only_when_enrichment_shows_something_new() {
